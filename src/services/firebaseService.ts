@@ -271,6 +271,30 @@ export function subscribeToMessages(conversationId: string, onUpdate: (messages:
   );
 }
 
+export function subscribeToAllMessagesForUser(
+  userId: string,
+  onUpdate: (messages: DirectMessage[]) => void
+) {
+  const path = 'messages';
+  return onSnapshot(
+    collection(db, path),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as DirectMessage)
+        .filter((m) => m.senderId === userId || m.receiverId === userId)
+        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      onUpdate(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch (e) {
+        console.warn('Firestore user messages subscription notice:', e);
+      }
+    }
+  );
+}
+
 export async function markMessagesAsReadInFirestore(conversationId: string, userId: string): Promise<void> {
   const path = 'messages';
   try {
@@ -282,6 +306,19 @@ export async function markMessagesAsReadInFirestore(conversationId: string, user
     const now = new Date().toISOString();
     for (const msg of toUpdate) {
       await updateDoc(doc(db, 'messages', msg.id), { read: true, readAt: now });
+    }
+
+    // Also update conversation's lastMessage read status if applicable
+    const convRef = doc(db, 'conversations', conversationId);
+    const convSnap = await getDoc(convRef);
+    if (convSnap.exists()) {
+      const convData = convSnap.data() as Conversation;
+      if (convData.lastMessage && convData.lastMessage.receiverId === userId && !convData.lastMessage.read) {
+        await updateDoc(convRef, {
+          'lastMessage.read': true,
+          'lastMessage.readAt': now,
+        });
+      }
     }
   } catch (error) {
     console.warn('Note updating read receipts:', error);

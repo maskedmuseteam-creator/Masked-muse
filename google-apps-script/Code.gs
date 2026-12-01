@@ -2,26 +2,27 @@
  * =========================================================================================
  * MASKEDMUSE SECONDARY BACKEND & DISASTER RECOVERY GOOGLE APPS SCRIPT
  * =========================================================================================
- * 
+ *
  * Instructions:
- * 1. Open Google Sheets (https://sheets.new) to create a new spreadsheet.
- * 2. Name your spreadsheet "MaskedMuse Secondary Backup".
- * 3. In the top menu, go to Extensions > Apps Script.
- * 4. Delete any code in the editor, paste this entire Code.gs file, and click Save (disk icon).
- * 5. Click "Deploy" > "New deployment".
- * 6. Under "Select type" (gear icon), select "Web app".
- * 7. Set:
- *    - Description: "MaskedMuse Secondary Backup v1"
+ * 1. Open Google Sheets (https://sheets.new) or your existing MaskedMuse backup sheet.
+ * 2. In the top menu, go to Extensions > Apps Script.
+ * 3. Delete any code in the editor, paste this entire Code.gs file, and click Save (disk icon).
+ * 4. Click "Deploy" > "New deployment" (or "Manage deployments" > Edit > New version).
+ * 5. Set:
+ *    - Select type: "Web app"
+ *    - Description: "MaskedMuse Secondary Backup v2 (with Messages)"
  *    - Execute as: "Me" (your Google account)
  *    - Who has access: "Anyone" (crucial so the app can sync and restore records)
- * 8. Click "Deploy", authorize permissions when prompted, and copy the "Web app URL".
- * 9. Paste the Web app URL into the MaskedMuse Admin Panel > Google Sheets Backup tab.
+ * 6. Click "Deploy", authorize permissions if prompted, and copy the "Web app URL".
+ * 7. Paste the Web app URL into the MaskedMuse Admin Panel > Google Sheets Backup tab.
  * =========================================================================================
  */
 
 var POSTS_SHEET = 'Posts';
 var USERS_SHEET = 'Users';
 var SCHEDULED_SHEET = 'ScheduledPosts';
+var MESSAGES_SHEET = 'Messages';
+var CONVERSATIONS_SHEET = 'Conversations';
 var AUDIT_SHEET = 'AuditLogs';
 
 /**
@@ -48,11 +49,15 @@ function doGet(e) {
         posts: data.posts,
         users: data.users,
         scheduledPosts: data.scheduledPosts,
+        messages: data.messages,
+        conversations: data.conversations,
         timestamp: new Date().toISOString(),
         counts: {
           posts: data.posts.length,
           users: data.users.length,
-          scheduledPosts: data.scheduledPosts.length
+          scheduledPosts: data.scheduledPosts.length,
+          messages: data.messages.length,
+          conversations: data.conversations.length
         }
       });
     }
@@ -93,12 +98,19 @@ function doPost(e) {
       var posts = payload.posts || [];
       var users = payload.users || [];
       var scheduled = payload.scheduledPosts || [];
+      var messages = payload.messages || [];
+      var conversations = payload.conversations || [];
 
       if (posts.length > 0) upsertPosts(posts);
       if (users.length > 0) upsertUsers(users);
       if (scheduled.length > 0) upsertScheduled(scheduled);
+      if (messages.length > 0) upsertMessages(messages);
+      if (conversations.length > 0) upsertConversations(conversations);
 
-      logAudit('Full Backup Sync', posts.length + ' posts, ' + users.length + ' users, ' + scheduled.length + ' scheduled');
+      logAudit(
+        'Full Backup Sync',
+        posts.length + ' posts, ' + users.length + ' users, ' + messages.length + ' messages, ' + conversations.length + ' conversations'
+      );
 
       return jsonResponse({
         success: true,
@@ -107,7 +119,9 @@ function doPost(e) {
         synced: {
           postsCount: posts.length,
           usersCount: users.length,
-          scheduledCount: scheduled.length
+          scheduledCount: scheduled.length,
+          messagesCount: messages.length,
+          conversationsCount: conversations.length
         }
       });
     }
@@ -126,6 +140,22 @@ function doPost(e) {
       return jsonResponse({ success: true, message: 'User backed up to Google Sheets' });
     }
 
+    if (action === 'backup_message') {
+      if (!payload.message) return jsonResponse({ success: false, error: 'No message payload provided' });
+      upsertMessages([payload.message]);
+      if (payload.conversation) {
+        upsertConversations([payload.conversation]);
+      }
+      logAudit('Single Message Backup', 'Msg ID: ' + payload.message.id);
+      return jsonResponse({ success: true, message: 'Message backed up to Google Sheets' });
+    }
+
+    if (action === 'backup_conversation') {
+      if (!payload.conversation) return jsonResponse({ success: false, error: 'No conversation payload provided' });
+      upsertConversations([payload.conversation]);
+      return jsonResponse({ success: true, message: 'Conversation backed up to Google Sheets' });
+    }
+
     if (action === 'get_backup') {
       var backup = getAllBackupData();
       return jsonResponse({
@@ -133,6 +163,8 @@ function doPost(e) {
         posts: backup.posts,
         users: backup.users,
         scheduledPosts: backup.scheduledPosts,
+        messages: backup.messages,
+        conversations: backup.conversations,
         timestamp: new Date().toISOString()
       });
     }
@@ -145,7 +177,7 @@ function doPost(e) {
 }
 
 /**
- * Helper to ensure a sheet exists with correct header columns
+ * Helper to ensure a sheet exists with styled header columns
  */
 function getOrCreateSheet(sheetName, headers) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -170,12 +202,12 @@ function upsertPosts(postsList) {
   ];
   var sheet = getOrCreateSheet(POSTS_SHEET, headers);
   var data = sheet.getDataRange().getValues();
-  var idCol = 0; // column 1 is index 0
+  var idCol = 0;
 
   var existingMap = {};
   for (var r = 1; r < data.length; r++) {
     var id = String(data[r][idCol]);
-    if (id) existingMap[id] = r + 1; // 1-based row index
+    if (id) existingMap[id] = r + 1;
   }
 
   postsList.forEach(function(post) {
@@ -296,17 +328,96 @@ function upsertScheduled(scheduledList) {
 }
 
 /**
+ * Upsert Direct Messages into the Messages sheet
+ */
+function upsertMessages(messagesList) {
+  var headers = [
+    'id', 'conversationId', 'senderId', 'receiverId', 'content',
+    'mediaUrl', 'createdAt', 'read', 'readAt', 'rawJson'
+  ];
+  var sheet = getOrCreateSheet(MESSAGES_SHEET, headers);
+  var data = sheet.getDataRange().getValues();
+  var existingMap = {};
+  for (var r = 1; r < data.length; r++) {
+    var id = String(data[r][0]);
+    if (id) existingMap[id] = r + 1;
+  }
+
+  messagesList.forEach(function(msg) {
+    var rowData = [
+      msg.id || '',
+      msg.conversationId || '',
+      msg.senderId || '',
+      msg.receiverId || '',
+      msg.content || '',
+      msg.mediaUrl || '',
+      msg.createdAt || new Date().toISOString(),
+      msg.read ? true : false,
+      msg.readAt || '',
+      JSON.stringify(msg)
+    ];
+
+    var existingRow = existingMap[msg.id];
+    if (existingRow) {
+      sheet.getRange(existingRow, 1, 1, rowData.length).setValues([rowData]);
+    } else {
+      sheet.appendRow(rowData);
+      existingMap[msg.id] = sheet.getLastRow();
+    }
+  });
+}
+
+/**
+ * Upsert Conversations into the Conversations sheet
+ */
+function upsertConversations(conversationsList) {
+  var headers = [
+    'id', 'participants', 'updatedAt', 'lastMessageContent', 'lastMessageSenderId', 'rawJson'
+  ];
+  var sheet = getOrCreateSheet(CONVERSATIONS_SHEET, headers);
+  var data = sheet.getDataRange().getValues();
+  var existingMap = {};
+  for (var r = 1; r < data.length; r++) {
+    var id = String(data[r][0]);
+    if (id) existingMap[id] = r + 1;
+  }
+
+  conversationsList.forEach(function(conv) {
+    var rowData = [
+      conv.id || '',
+      conv.participants ? conv.participants.join(',') : '',
+      conv.updatedAt || new Date().toISOString(),
+      conv.lastMessage ? (conv.lastMessage.content || '') : '',
+      conv.lastMessage ? (conv.lastMessage.senderId || '') : '',
+      JSON.stringify(conv)
+    ];
+
+    var existingRow = existingMap[conv.id];
+    if (existingRow) {
+      sheet.getRange(existingRow, 1, 1, rowData.length).setValues([rowData]);
+    } else {
+      sheet.appendRow(rowData);
+      existingMap[conv.id] = sheet.getLastRow();
+    }
+  });
+}
+
+/**
  * Read all backed up records from Google Sheets
  */
 function getAllBackupData() {
-  var posts = readSheetJson(POSTS_SHEET, 14); // column index 14 is rawJson
-  var users = readSheetJson(USERS_SHEET, 15); // column index 15 is rawJson
-  var scheduledPosts = readSheetJson(SCHEDULED_SHEET, 8); // column index 8 is rawJson
+  var posts = readSheetJson(POSTS_SHEET, 14);
+  var users = readSheetJson(USERS_SHEET, 15);
+  var scheduledPosts = readSheetJson(SCHEDULED_SHEET, 8);
+  var messages = readSheetJson(MESSAGES_SHEET, 9);
+  var conversations = readSheetJson(CONVERSATIONS_SHEET, 5);
 
   return {
     posts: posts,
     users: users,
-    scheduledPosts: scheduledPosts
+    scheduledPosts: scheduledPosts,
+    messages: messages,
+    conversations: conversations
   };
 }
 
@@ -326,8 +437,7 @@ function readSheetJson(sheetName, rawJsonColIndex) {
       try {
         items.push(JSON.parse(jsonStr));
       } catch (err) {
-        // Fallback: construct minimal record from raw columns
-        items.push({ id: row[0], content: row[5] || '', authorName: row[2] || '' });
+        items.push({ id: row[0], content: row[4] || row[5] || '' });
       }
     }
   }
@@ -341,13 +451,11 @@ function logAudit(action, details) {
   try {
     var sheet = getOrCreateSheet(AUDIT_SHEET, ['timestamp', 'action', 'details']);
     sheet.appendRow([new Date().toISOString(), action, details]);
-  } catch (e) {
-    // silently catch audit logging failure
-  }
+  } catch (e) {}
 }
 
 /**
- * Clean CORS JSON Output
+ * Clean JSON Output
  */
 function jsonResponse(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))

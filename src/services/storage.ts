@@ -24,8 +24,12 @@ import {
 import {
   mergePostsWithSecondaryBackup,
   mergeUsersWithSecondaryBackup,
+  mergeMessagesWithSecondaryBackup,
+  mergeConversationsWithSecondaryBackup,
   syncSinglePostToSecondaryBackup,
   syncSingleUserToSecondaryBackup,
+  syncSingleMessageToSecondaryBackup,
+  syncSingleConversationToSecondaryBackup,
 } from './googleSheetsBackup';
 
 const STORAGE_KEYS = {
@@ -1109,28 +1113,56 @@ export function getAllConversations(): Conversation[] {
   initStorage();
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.CONVERSATIONS);
-    return raw ? JSON.parse(raw) : INITIAL_CONVERSATIONS;
+    const primary: Conversation[] = raw ? JSON.parse(raw) : INITIAL_CONVERSATIONS;
+    const { mergedConversations } = mergeConversationsWithSecondaryBackup(primary);
+    const seen = new Set<string>();
+    return mergedConversations.filter((c) => {
+      if (!c || !c.id || seen.has(c.id)) return false;
+      seen.add(c.id);
+      return true;
+    });
   } catch (e) {
-    return INITIAL_CONVERSATIONS;
+    const { mergedConversations } = mergeConversationsWithSecondaryBackup(INITIAL_CONVERSATIONS);
+    return mergedConversations;
   }
 }
 
 export function saveAllConversations(conversations: Conversation[]): void {
-  localStorage.setItem(STORAGE_KEYS.CONVERSATIONS, JSON.stringify(conversations));
+  const seen = new Set<string>();
+  const deduped = conversations.filter((c) => {
+    if (!c || !c.id || seen.has(c.id)) return false;
+    seen.add(c.id);
+    return true;
+  });
+  localStorage.setItem(STORAGE_KEYS.CONVERSATIONS, JSON.stringify(deduped));
 }
 
 export function getAllMessages(): DirectMessage[] {
   initStorage();
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.MESSAGES);
-    return raw ? JSON.parse(raw) : INITIAL_MESSAGES;
+    const primary: DirectMessage[] = raw ? JSON.parse(raw) : INITIAL_MESSAGES;
+    const { mergedMessages } = mergeMessagesWithSecondaryBackup(primary);
+    const seen = new Set<string>();
+    return mergedMessages.filter((m) => {
+      if (!m || !m.id || seen.has(m.id)) return false;
+      seen.add(m.id);
+      return true;
+    });
   } catch (e) {
-    return INITIAL_MESSAGES;
+    const { mergedMessages } = mergeMessagesWithSecondaryBackup(INITIAL_MESSAGES);
+    return mergedMessages;
   }
 }
 
 export function saveAllMessages(messages: DirectMessage[]): void {
-  localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(messages));
+  const seen = new Set<string>();
+  const deduped = messages.filter((m) => {
+    if (!m || !m.id || seen.has(m.id)) return false;
+    seen.add(m.id);
+    return true;
+  });
+  localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(deduped));
 }
 
 export function getConversationsForUser(userId: string): Conversation[] {
@@ -1142,21 +1174,30 @@ export function getConversationsForUser(userId: string): Conversation[] {
 
 export function getOrCreateConversation(user1Id: string, user2Id: string): Conversation {
   const conversations = getAllConversations();
-  let existing = conversations.find(
-    (c) => c.participants && c.participants.includes(user1Id) && c.participants.includes(user2Id)
+  const sortedIds = [user1Id, user2Id].sort();
+  const deterministicId = `conv_${sortedIds.join('__')}`;
+
+  const existing = conversations.find(
+    (c) =>
+      c.id === deterministicId ||
+      (c.participants &&
+        c.participants.includes(user1Id) &&
+        c.participants.includes(user2Id) &&
+        c.participants.length === 2)
   );
 
   if (existing) return existing;
 
   const newConv: Conversation = {
-    id: `conv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    participants: [user1Id, user2Id],
+    id: deterministicId,
+    participants: sortedIds,
     updatedAt: new Date().toISOString(),
   };
 
   conversations.unshift(newConv);
   saveAllConversations(conversations);
-  saveConversationToFirestore(newConv).catch(() => {});
+  saveConversationToFirestore(newConv).catch((err) => console.warn('Firestore create conv:', err));
+  syncSingleConversationToSecondaryBackup(newConv).catch(() => {});
   return newConv;
 }
 
@@ -1202,17 +1243,32 @@ export function sendMessage(
   const allMessages = getAllMessages();
   allMessages.push(newMsg);
   saveAllMessages(allMessages);
-  saveMessageToFirestore(newMsg).catch(() => {});
+  saveMessageToFirestore(newMsg).catch((err) => console.warn('Firestore sendMessage:', err));
 
   // Update conversation last message & timestamp
   const allConversations = getAllConversations();
   const convIndex = allConversations.findIndex((c) => c.id === conv.id);
+  let updatedConv: Conversation;
   if (convIndex !== -1) {
-    allConversations[convIndex].lastMessage = newMsg;
-    allConversations[convIndex].updatedAt = now;
-    saveAllConversations(allConversations);
-    saveConversationToFirestore(allConversations[convIndex]).catch(() => {});
+    allConversations[convIndex] = {
+      ...allConversations[convIndex],
+      lastMessage: newMsg,
+      updatedAt: now,
+    };
+    updatedConv = allConversations[convIndex];
+  } else {
+    updatedConv = {
+      ...conv,
+      lastMessage: newMsg,
+      updatedAt: now,
+    };
+    allConversations.unshift(updatedConv);
   }
+  saveAllConversations(allConversations);
+  saveConversationToFirestore(updatedConv).catch((err) => console.warn('Firestore update conv:', err));
+
+  // Sync both message and conversation to Google Sheets secondary backup
+  syncSingleMessageToSecondaryBackup(newMsg, updatedConv).catch(() => {});
 
   window.dispatchEvent(
     new CustomEvent('pulsex-message-updated', {
@@ -1247,6 +1303,8 @@ export function markMessagesAsRead(conversationId: string, currentUserId: string
         conversations[convIndex].lastMessage!.read = true;
         conversations[convIndex].lastMessage!.readAt = now;
         saveAllConversations(conversations);
+        saveConversationToFirestore(conversations[convIndex]).catch(() => {});
+        syncSingleConversationToSecondaryBackup(conversations[convIndex]).catch(() => {});
       }
     }
 

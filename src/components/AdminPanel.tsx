@@ -200,7 +200,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin }) => {
     setSyncLoading(true);
     setSyncFeedback(null);
     try {
-      const res = await syncAllToGoogleSheets(posts, users, scheduledPosts);
+      const res = await syncAllToGoogleSheets(
+        posts,
+        users,
+        scheduledPosts,
+        getAllMessages(),
+        getAllConversations()
+      );
       setSyncFeedback(res);
       setSheetsConfig(getSheetsConfig());
     } catch (err: any) {
@@ -218,24 +224,58 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onExitAdmin }) => {
     setRestoreFeedback(null);
     try {
       const res = await fetchBackupFromGoogleSheets();
-      if (res.success && res.posts.length > 0) {
+      if (
+        res.success &&
+        (res.posts.length > 0 || res.messages.length > 0 || res.conversations.length > 0)
+      ) {
         // Merge fetched posts into existing localStorage
         const currentPosts = getAllPosts();
-        const currentIds = new Set(currentPosts.map((p) => p.id));
-        let restoredCount = 0;
+        const currentPostIds = new Set(currentPosts.map((p) => p.id));
+        let restoredPosts = 0;
         res.posts.forEach((p) => {
-          if (!currentIds.has(p.id)) {
+          if (!currentPostIds.has(p.id)) {
             currentPosts.push({ ...p, isRestoredFromSecondary: true });
-            restoredCount++;
+            restoredPosts++;
           }
         });
-        if (restoredCount > 0) {
+        if (restoredPosts > 0) {
           localStorage.setItem('pulsex_posts_v2_firebase', JSON.stringify(currentPosts));
+        }
+
+        // Merge fetched conversations into existing localStorage
+        const currentConvs = getAllConversations();
+        const currentConvIds = new Set(currentConvs.map((c) => c.id));
+        let restoredConvs = 0;
+        res.conversations.forEach((c) => {
+          if (!currentConvIds.has(c.id)) {
+            currentConvs.push(c);
+            restoredConvs++;
+          }
+        });
+        if (restoredConvs > 0) {
+          localStorage.setItem('pulsex_conversations_v2_firebase', JSON.stringify(currentConvs));
+        }
+
+        // Merge fetched messages into existing localStorage
+        const currentMsgs = getAllMessages();
+        const currentMsgIds = new Set(currentMsgs.map((m) => m.id));
+        let restoredMsgs = 0;
+        res.messages.forEach((m) => {
+          if (!currentMsgIds.has(m.id)) {
+            currentMsgs.push(m);
+            restoredMsgs++;
+          }
+        });
+        if (restoredMsgs > 0) {
+          localStorage.setItem('pulsex_messages_v2_firebase', JSON.stringify(currentMsgs));
+        }
+
+        if (restoredPosts > 0 || restoredConvs > 0 || restoredMsgs > 0) {
           refreshData();
         }
         setRestoreFeedback({
           success: true,
-          message: `Restore complete! Reinstated ${restoredCount} missing post(s) into the live database. Total backup items: ${res.posts.length}.`,
+          message: `Restore complete! Reinstated ${restoredPosts} post(s), ${restoredMsgs} message(s), and ${restoredConvs} chat(s). Backup total: ${res.posts.length} posts, ${res.messages.length} messages.`,
         });
       } else {
         setRestoreFeedback({

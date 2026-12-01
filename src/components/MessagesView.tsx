@@ -5,17 +5,20 @@ import {
   Image,
   X,
   Plus,
-  Smile,
-  ShieldAlert,
   ArrowLeft,
   Check,
   CheckCheck,
   Trash2,
-  Sparkles,
+  AlertCircle,
+  Loader2,
 } from 'lucide-react';
 import { User, Conversation, DirectMessage } from '../types';
 import {
   getAllUsers,
+  getAllConversations,
+  saveAllConversations,
+  getAllMessages,
+  saveAllMessages,
   getConversationsForUser,
   getOrCreateConversation,
   getMessages,
@@ -24,7 +27,12 @@ import {
   deleteConversation,
   inspectBanStatus,
 } from '../services/storage';
-import { subscribeToMessages, subscribeToConversations } from '../services/firebaseService';
+import {
+  subscribeToMessages,
+  subscribeToConversations,
+  subscribeToUsers,
+} from '../services/firebaseService';
+import { compressImageFile } from '../utils/imageUtils';
 
 interface MessagesViewProps {
   currentUser: User | null;
@@ -43,6 +51,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   onBannedAttempt,
   onOpenProfile,
 }) => {
+  const [allUsers, setAllUsers] = useState<User[]>(() => getAllUsers());
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<DirectMessage[]>([]);
@@ -51,10 +60,42 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   const [conversationSearchQuery, setConversationSearchQuery] = useState('');
   const [showNewChatModal, setShowNewChatModal] = useState(false);
   const [selectedMedia, setSelectedMedia] = useState<string | null>(null);
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const allUsers = getAllUsers();
+  const dedupeById = <T extends { id: string }>(items: T[]): T[] => {
+    const seen = new Set<string>();
+    return items.filter((item) => {
+      if (!item || !item.id || seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+  };
+
+  // Subscribe to users so newly created accounts or profile edits reflect immediately
+  useEffect(() => {
+    setAllUsers(getAllUsers());
+    const unsubUsers = subscribeToUsers((cloudUsers) => {
+      if (cloudUsers && cloudUsers.length > 0) {
+        const localUsers = getAllUsers();
+        const map = new Map<string, User>();
+        localUsers.forEach((u) => map.set(u.id, u));
+        cloudUsers.forEach((u) => map.set(u.id, u));
+        setAllUsers(Array.from(map.values()));
+      }
+    });
+    return () => unsubUsers();
+  }, []);
+
+  // Reset confirmation when switching active thread
+  useEffect(() => {
+    setConfirmDelete(false);
+    setSendError(null);
+  }, [activeConversationId]);
 
   // Filter conversations by contact name or message content
   const filteredConversations = conversations.filter((conv) => {
@@ -64,104 +105,161 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     const otherUserId = conv.participants.find((id) => id !== currentUser.id);
     const otherUser = allUsers.find((u) => u.id === otherUserId);
 
-    // Match contact name or handle
     const matchName = otherUser?.fullName.toLowerCase().includes(query);
     const matchHandle = otherUser?.nickName.toLowerCase().includes(query);
-
-    // Match last message
     const matchLastMessage = conv.lastMessage?.content.toLowerCase().includes(query);
 
-    // Match any message content in this conversation thread
     const threadMessages = getMessages(conv.id);
     const matchThreadMessage = threadMessages.some((m) => m.content.toLowerCase().includes(query));
 
     return Boolean(matchName || matchHandle || matchLastMessage || matchThreadMessage);
   });
 
-  const dedupeById = <T extends { id: string }>(items: T[]): T[] => {
-    const seen = new Set<string>();
-    return items.filter((item) => {
-      if (seen.has(item.id)) return false;
-      seen.add(item.id);
-      return true;
-    });
-  };
-
-  // Load conversations
-  const loadConversations = () => {
+  // Load conversations from localStorage + secondary backup
+  const loadConversations = (targetUserIdOverride?: string | null) => {
     if (!currentUser) return;
     const userConvs = dedupeById(getConversationsForUser(currentUser.id));
-    setConversations(userConvs);
 
-    // If initial target user is passed, find or create conversation
-    if (initialTargetUserId && initialTargetUserId !== currentUser.id) {
-      const conv = getOrCreateConversation(currentUser.id, initialTargetUserId);
+    const effectiveTargetId = targetUserIdOverride !== undefined ? targetUserIdOverride : initialTargetUserId;
+    if (effectiveTargetId && effectiveTargetId !== currentUser.id) {
+      const conv = getOrCreateConversation(currentUser.id, effectiveTargetId);
+      const refreshed = dedupeById(getConversationsForUser(currentUser.id));
+      setConversations(refreshed);
       setActiveConversationId(conv.id);
-    } else if (userConvs.length > 0 && !activeConversationId) {
-      setActiveConversationId(userConvs[0].id);
+    } else {
+      setConversations(userConvs);
+      if (userConvs.length > 0 && !activeConversationId) {
+        setActiveConversationId(userConvs[0].id);
+      }
     }
   };
 
   useEffect(() => {
-    loadConversations();
-  }, [currentUser, initialTargetUserId]);
+    loadConversations(initialTargetUserId);
+  }, [currentUser?.id, initialTargetUserId]);
 
-  // Load active conversation messages and mark as read
+  // Load active conversation messages and mark unread incoming messages as read
   useEffect(() => {
     if (activeConversationId && currentUser) {
       const msgs = dedupeById(getMessages(activeConversationId));
       setMessages(msgs);
-      markMessagesAsRead(activeConversationId, currentUser.id);
+      const hasUnread = msgs.some((m) => m.receiverId === currentUser.id && !m.read);
+      if (hasUnread) {
+        markMessagesAsRead(activeConversationId, currentUser.id);
+      }
 
-      // Auto scroll to bottom
       setTimeout(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
       }, 50);
+    } else {
+      setMessages([]);
     }
-  }, [activeConversationId, currentUser]);
+  }, [activeConversationId, currentUser?.id]);
 
-  // Firestore live subscriptions for conversations and messages
+  // Firestore live subscription for conversations (merges cloud & local and persists to localStorage)
   useEffect(() => {
     if (!currentUser) return;
     const unsub = subscribeToConversations(currentUser.id, (cloudConvs) => {
-      if (cloudConvs && cloudConvs.length > 0) {
-        setConversations(dedupeById(cloudConvs));
-      }
+      if (!cloudConvs) return;
+      const existingAll = getAllConversations();
+      const convMap = new Map<string, Conversation>();
+      existingAll.forEach((c) => convMap.set(c.id, c));
+
+      cloudConvs.forEach((cloudC) => {
+        const localC = convMap.get(cloudC.id);
+        if (!localC) {
+          convMap.set(cloudC.id, cloudC);
+        } else {
+          const localTime = new Date(localC.updatedAt || 0).getTime();
+          const cloudTime = new Date(cloudC.updatedAt || 0).getTime();
+          if (cloudTime > localTime || (!localC.lastMessage && cloudC.lastMessage)) {
+            convMap.set(cloudC.id, cloudC);
+          } else if (
+            cloudC.lastMessage &&
+            localC.lastMessage &&
+            cloudC.lastMessage.id === localC.lastMessage.id &&
+            cloudC.lastMessage.read &&
+            !localC.lastMessage.read
+          ) {
+            convMap.set(cloudC.id, { ...localC, lastMessage: cloudC.lastMessage });
+          }
+        }
+      });
+
+      const mergedAll = Array.from(convMap.values());
+      saveAllConversations(mergedAll);
+
+      const userConvs = mergedAll
+        .filter((c) => c.participants && c.participants.includes(currentUser.id))
+        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+
+      setConversations(dedupeById(userConvs));
     });
     return () => unsub();
-  }, [currentUser]);
+  }, [currentUser?.id]);
 
+  // Firestore live subscription for active conversation messages (merges cloud & local and persists to localStorage)
   useEffect(() => {
     if (!activeConversationId || !currentUser) return;
     const unsub = subscribeToMessages(activeConversationId, (cloudMsgs) => {
-      if (cloudMsgs && cloudMsgs.length > 0) {
-        setMessages(dedupeById(cloudMsgs));
+      if (!cloudMsgs) return;
+      const allLocal = getAllMessages();
+      const msgMap = new Map<string, DirectMessage>();
+      allLocal.forEach((m) => msgMap.set(m.id, m));
+
+      cloudMsgs.forEach((cloudM) => {
+        const localM = msgMap.get(cloudM.id);
+        if (!localM) {
+          msgMap.set(cloudM.id, cloudM);
+        } else {
+          msgMap.set(cloudM.id, {
+            ...cloudM,
+            read: Boolean(localM.read || cloudM.read),
+            readAt: cloudM.readAt || localM.readAt,
+          });
+        }
+      });
+
+      const mergedAll = Array.from(msgMap.values());
+      saveAllMessages(mergedAll);
+
+      const threadMsgs = mergedAll
+        .filter((m) => m.conversationId === activeConversationId)
+        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+
+      setMessages(dedupeById(threadMsgs));
+
+      const hasUnread = threadMsgs.some((m) => m.receiverId === currentUser.id && !m.read);
+      if (hasUnread) {
         markMessagesAsRead(activeConversationId, currentUser.id);
-        setTimeout(() => {
-          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-        }, 50);
       }
+
+      setTimeout(() => {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      }, 50);
     });
     return () => unsub();
-  }, [activeConversationId, currentUser]);
+  }, [activeConversationId, currentUser?.id]);
 
-  // Listen to message updates from local actions
+  // Listen to message updates from local actions or App.tsx global subscriptions
   useEffect(() => {
     const handler = () => {
       if (!currentUser) return;
-      loadConversations();
+      const userConvs = dedupeById(getConversationsForUser(currentUser.id));
+      setConversations(userConvs);
       if (activeConversationId) {
-        setMessages(dedupeById(getMessages(activeConversationId)));
-        markMessagesAsRead(activeConversationId, currentUser.id);
-        setTimeout(() => {
-          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-        }, 50);
+        const threadMsgs = dedupeById(getMessages(activeConversationId));
+        setMessages(threadMsgs);
+        const hasUnread = threadMsgs.some((m) => m.receiverId === currentUser.id && !m.read);
+        if (hasUnread) {
+          markMessagesAsRead(activeConversationId, currentUser.id);
+        }
       }
     };
 
     window.addEventListener('pulsex-message-updated', handler);
     return () => window.removeEventListener('pulsex-message-updated', handler);
-  }, [activeConversationId, currentUser]);
+  }, [activeConversationId, currentUser?.id]);
 
   if (!currentUser) {
     return (
@@ -183,17 +281,63 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     );
   }
 
-  // Active conversation partner
+  // Active conversation partner resolution
   const activeConv = conversations.find((c) => c.id === activeConversationId);
-  const partnerId = activeConv?.participants.find((id) => id !== currentUser.id);
-  const partnerUser = allUsers.find((u) => u.id === partnerId);
+  const partnerId =
+    activeConv?.participants.find((id) => id !== currentUser.id) ||
+    (activeConversationId?.startsWith('conv_')
+      ? activeConversationId
+          .replace(/^conv_/, '')
+          .split('__')
+          .find((id) => id !== currentUser.id)
+      : undefined);
+
+  const matchedPartner = allUsers.find((u) => u.id === partnerId);
+  const partnerUser: User | undefined =
+    matchedPartner ||
+    (partnerId
+      ? {
+          id: partnerId,
+          fullName: 'MaskedMuse Member',
+          nickName: `@${partnerId.slice(0, 8)}`,
+          email: '',
+          password: '',
+          joinedAt: new Date().toISOString(),
+          role: 'user',
+          following: [],
+          followersCount: 0,
+          banStatus: { isBanned: false, type: 'none' },
+        }
+      : undefined);
+
+  // Device image file attachment handler
+  const handleMediaUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setSendError(null);
+    setMediaUploading(true);
+    try {
+      const compressed = await compressImageFile(file, 900, 900, 0.8);
+      setSelectedMedia(compressed);
+    } catch (err: any) {
+      setSendError(err?.message || 'Failed to load selected image.');
+    } finally {
+      setMediaUploading(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
 
   // Send message
   const handleSendMessage = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!partnerId) return;
+    setSendError(null);
+    if (!partnerId) {
+      setSendError('Please select a conversation before sending a message.');
+      return;
+    }
 
-    // Check ban
     const ban = inspectBanStatus(currentUser);
     if (ban.isBanned) {
       onBannedAttempt(currentUser);
@@ -207,30 +351,30 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
       setMessageInput('');
       setSelectedMedia(null);
       setMessages((prev) => dedupeById([...prev, res.message!]));
-      loadConversations();
+      loadConversations(null);
       setTimeout(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
       }, 50);
     } else if (res.error) {
-      alert(res.error);
+      setSendError(res.error);
     }
   };
 
   const handleStartNewChat = (user: User) => {
     if (user.id === currentUser.id) return;
     const conv = getOrCreateConversation(currentUser.id, user.id);
+    setConversations(dedupeById(getConversationsForUser(currentUser.id)));
     setActiveConversationId(conv.id);
     setShowNewChatModal(false);
-    loadConversations();
+    setSearchUserQuery('');
   };
 
   const handleDeleteActiveConv = () => {
     if (!activeConversationId) return;
-    if (window.confirm('Are you sure you want to delete this chat conversation?')) {
-      deleteConversation(activeConversationId);
-      setActiveConversationId(null);
-      loadConversations();
-    }
+    deleteConversation(activeConversationId);
+    setConfirmDelete(false);
+    setActiveConversationId(null);
+    setConversations(dedupeById(getConversationsForUser(currentUser.id)));
   };
 
   // Filter users for new chat modal
@@ -319,11 +463,24 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
           ) : (
             filteredConversations.map((conv) => {
               const otherUserId = conv.participants.find((id) => id !== currentUser.id);
-              const otherUser = allUsers.find((u) => u.id === otherUserId);
+              const otherUser =
+                allUsers.find((u) => u.id === otherUserId) ||
+                (otherUserId
+                  ? {
+                      id: otherUserId,
+                      fullName: 'MaskedMuse Member',
+                      nickName: `@${otherUserId.slice(0, 8)}`,
+                      avatarUrl: '/src/assets/images/avatar_tech_dev_1793017960598.jpg',
+                    }
+                  : null);
               if (!otherUser) return null;
 
               const isSelected = conv.id === activeConversationId;
-              const isUnread = conv.lastMessage && !conv.lastMessage.read && conv.lastMessage.receiverId === currentUser.id;
+              const threadMsgs = getMessages(conv.id);
+              const unreadInThread = threadMsgs.filter((m) => m.receiverId === currentUser.id && !m.read).length;
+              const isUnread =
+                unreadInThread > 0 ||
+                Boolean(conv.lastMessage && !conv.lastMessage.read && conv.lastMessage.receiverId === currentUser.id);
 
               return (
                 <button
@@ -359,10 +516,14 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                             </span>
                           )
                         )}
-                        <span className="truncate">{conv.lastMessage?.content || 'Started conversation'}</span>
+                        <span className="truncate">
+                          {conv.lastMessage?.content || (conv.lastMessage?.mediaUrl ? 'Sent an image' : 'Started conversation')}
+                        </span>
                       </div>
                       {isUnread && (
-                        <span className="w-2.5 h-2.5 rounded-full bg-blue-500 shrink-0 shadow-sm shadow-blue-500/50 animate-pulse" />
+                        <span className="px-1.5 min-w-[18px] h-[18px] rounded-full bg-blue-500 text-white text-[10px] font-bold flex items-center justify-center shrink-0 shadow-sm shadow-blue-500/50">
+                          {unreadInThread > 0 ? unreadInThread : ''}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -387,7 +548,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                   <ArrowLeft className="w-5 h-5" />
                 </button>
                 <button
-                  onClick={() => onOpenProfile(partnerUser.nickName)}
+                  onClick={() => matchedPartner && onOpenProfile(partnerUser.nickName)}
                   className="flex items-center gap-2.5 text-left hover:opacity-85 transition-opacity"
                 >
                   <img
@@ -411,13 +572,33 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  onClick={handleDeleteActiveConv}
-                  className="p-2 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
-                  title="Delete chat thread"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                {confirmDelete ? (
+                  <div className="flex items-center gap-1.5 bg-red-950/60 border border-red-500/40 rounded-lg px-2 py-1">
+                    <span className="text-[11px] text-red-200">Delete chat?</span>
+                    <button
+                      type="button"
+                      onClick={handleDeleteActiveConv}
+                      className="px-2 py-0.5 bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold rounded"
+                    >
+                      Yes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] rounded"
+                    >
+                      No
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => setConfirmDelete(true)}
+                    className="p-2 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                    title="Delete chat thread"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                )}
                 {onClose && (
                   <button
                     onClick={onClose}
@@ -478,7 +659,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                           />
                         </div>
                       )}
-                      <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                      {msg.content && <p className="whitespace-pre-wrap break-words">{msg.content}</p>}
                       <div
                         className={`text-[9px] mt-1.5 flex items-center gap-1.5 ${
                           isMe ? 'text-blue-200 justify-end' : 'text-slate-400'
@@ -538,6 +719,23 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
               ))}
             </div>
 
+            {/* Inline Error Notice */}
+            {sendError && (
+              <div className="px-4 py-2 bg-red-950/60 border-t border-red-500/40 text-red-200 text-xs flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>{sendError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSendError(null)}
+                  className="text-red-300 hover:text-white p-0.5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Message Input Box */}
             <form onSubmit={handleSendMessage} className="p-3 bg-slate-950 border-t border-slate-800/80">
               {selectedMedia && (
@@ -558,19 +756,25 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                 </div>
               )}
 
+              <input
+                type="file"
+                ref={fileInputRef}
+                accept="image/*"
+                onChange={handleMediaUpload}
+                className="hidden"
+              />
+
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    const sampleImg = '/src/assets/images/post_desk_setup_1793017961952.jpg';
-                    setSelectedMedia(selectedMedia ? null : sampleImg);
-                  }}
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={mediaUploading}
                   className={`p-2 rounded-xl transition-colors ${
                     selectedMedia ? 'text-blue-400 bg-blue-500/20' : 'text-slate-400 hover:text-white hover:bg-slate-800'
                   }`}
-                  title="Attach screenshot or photo"
+                  title="Attach image from device"
                 >
-                  <Image className="w-4 h-4" />
+                  {mediaUploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Image className="w-4 h-4" />}
                 </button>
 
                 <input
@@ -583,7 +787,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
                 <button
                   type="submit"
-                  disabled={!messageInput.trim() && !selectedMedia}
+                  disabled={(!messageInput.trim() && !selectedMedia) || mediaUploading}
                   className="p-2.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white rounded-xl shadow-md shadow-blue-500/25 transition-all"
                   title="Send message"
                 >

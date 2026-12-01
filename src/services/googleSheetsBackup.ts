@@ -1,14 +1,20 @@
-import { Post, User, ScheduledPost, GoogleSheetsBackupConfig } from '../types';
+import { Post, User, ScheduledPost, DirectMessage, Conversation, GoogleSheetsBackupConfig } from '../types';
 
 const STORAGE_KEYS = {
   SHEETS_CONFIG: 'maskedmuse_sheets_backup_config',
   SECONDARY_CACHE_POSTS: 'maskedmuse_secondary_backup_posts',
   SECONDARY_CACHE_USERS: 'maskedmuse_secondary_backup_users',
   SECONDARY_CACHE_SCHEDULED: 'maskedmuse_secondary_backup_scheduled',
+  SECONDARY_CACHE_MESSAGES: 'maskedmuse_secondary_backup_messages',
+  SECONDARY_CACHE_CONVERSATIONS: 'maskedmuse_secondary_backup_conversations',
 };
 
+const PREVIOUS_DEFAULT_URLS = [
+  'https://script.google.com/macros/s/AKfycbxaYvRYcRTriGl7CF5oaLKev-bFoKwWU9fJ35dFSEx3Q2mfBc1ncJwWGW4EWjc8l6pvpA/exec',
+];
+
 export const DEFAULT_SHEETS_CONFIG: GoogleSheetsBackupConfig = {
-  webAppUrl: 'https://script.google.com/macros/s/AKfycbxaYvRYcRTriGl7CF5oaLKev-bFoKwWU9fJ35dFSEx3Q2mfBc1ncJwWGW4EWjc8l6pvpA/exec',
+  webAppUrl: 'https://script.google.com/macros/s/AKfycby0XBT93uZara7rxI6v3dtEMqazWZSp4c4qJiU6SvZS-D6j0R8YhNzTdprEU3IQSnVytA/exec',
   autoSyncEnabled: true,
   failoverEnabled: true,
   lastBackupTime: undefined,
@@ -22,10 +28,12 @@ export function getSheetsConfig(): GoogleSheetsBackupConfig {
     const raw = localStorage.getItem(STORAGE_KEYS.SHEETS_CONFIG);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const savedUrl = parsed.webAppUrl?.trim();
+      const shouldUpgradeUrl = !savedUrl || PREVIOUS_DEFAULT_URLS.includes(savedUrl);
       return {
         ...DEFAULT_SHEETS_CONFIG,
         ...parsed,
-        webAppUrl: parsed.webAppUrl?.trim() ? parsed.webAppUrl.trim() : DEFAULT_SHEETS_CONFIG.webAppUrl,
+        webAppUrl: shouldUpgradeUrl ? DEFAULT_SHEETS_CONFIG.webAppUrl : savedUrl,
       };
     }
   } catch (e) {
@@ -77,6 +85,42 @@ export function saveCachedSecondaryUsers(users: User[]): void {
     localStorage.setItem(STORAGE_KEYS.SECONDARY_CACHE_USERS, JSON.stringify(users));
   } catch (e) {
     console.warn('Failed to save secondary cached users:', e);
+  }
+}
+
+export function getCachedSecondaryMessages(): DirectMessage[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SECONDARY_CACHE_MESSAGES);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {
+    console.warn('Failed to load secondary cached messages:', e);
+  }
+  return [];
+}
+
+export function saveCachedSecondaryMessages(messages: DirectMessage[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.SECONDARY_CACHE_MESSAGES, JSON.stringify(messages));
+  } catch (e) {
+    console.warn('Failed to save secondary cached messages:', e);
+  }
+}
+
+export function getCachedSecondaryConversations(): Conversation[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SECONDARY_CACHE_CONVERSATIONS);
+    if (raw) return JSON.parse(raw);
+  } catch (e) {
+    console.warn('Failed to load secondary cached conversations:', e);
+  }
+  return [];
+}
+
+export function saveCachedSecondaryConversations(conversations: Conversation[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.SECONDARY_CACHE_CONVERSATIONS, JSON.stringify(conversations));
+  } catch (e) {
+    console.warn('Failed to save secondary cached conversations:', e);
   }
 }
 
@@ -172,11 +216,15 @@ export async function pingGoogleSheetsBackup(): Promise<{ online: boolean; messa
 export async function syncAllToGoogleSheets(
   posts: Post[],
   users: User[],
-  scheduledPosts: ScheduledPost[] = []
+  scheduledPosts: ScheduledPost[] = [],
+  messages: DirectMessage[] = [],
+  conversations: Conversation[] = []
 ): Promise<{ success: boolean; message: string; count?: number }> {
   // Always update local secondary cache immediately
   saveCachedSecondaryPosts(posts);
   saveCachedSecondaryUsers(users);
+  if (messages.length > 0) saveCachedSecondaryMessages(messages);
+  if (conversations.length > 0) saveCachedSecondaryConversations(conversations);
 
   const config = getSheetsConfig();
   if (!config.webAppUrl) {
@@ -197,6 +245,8 @@ export async function syncAllToGoogleSheets(
     posts,
     users,
     scheduledPosts,
+    messages,
+    conversations,
     timestamp: new Date().toISOString(),
   });
 
@@ -208,7 +258,7 @@ export async function syncAllToGoogleSheets(
     });
     return {
       success: true,
-      message: `Successfully synchronized ${posts.length} posts and ${users.length} users to Google Sheets secondary backup.`,
+      message: `Synchronized ${posts.length} posts, ${users.length} users, ${messages.length} messages, and ${conversations.length} chats to Google Sheets.`,
       count: posts.length,
     };
   } else {
@@ -266,6 +316,62 @@ export async function syncSingleUserToSecondaryBackup(user: User): Promise<void>
 }
 
 /**
+ * Sync an individual direct message & conversation to Google Sheets secondary backup
+ */
+export async function syncSingleMessageToSecondaryBackup(
+  message: DirectMessage,
+  conversation?: Conversation
+): Promise<void> {
+  const cachedMsgs = getCachedSecondaryMessages();
+  const existingMsgIdx = cachedMsgs.findIndex((m) => m.id === message.id);
+  if (existingMsgIdx !== -1) {
+    cachedMsgs[existingMsgIdx] = message;
+  } else {
+    cachedMsgs.push(message);
+  }
+  saveCachedSecondaryMessages(cachedMsgs);
+
+  if (conversation) {
+    const cachedConvs = getCachedSecondaryConversations();
+    const existingConvIdx = cachedConvs.findIndex((c) => c.id === conversation.id);
+    if (existingConvIdx !== -1) {
+      cachedConvs[existingConvIdx] = conversation;
+    } else {
+      cachedConvs.unshift(conversation);
+    }
+    saveCachedSecondaryConversations(cachedConvs);
+  }
+
+  const config = getSheetsConfig();
+  if (!config.autoSyncEnabled || !config.webAppUrl) return;
+
+  sendToGoogleAppsScript({
+    action: 'backup_message',
+    message,
+    conversation,
+  }).catch((err) => console.warn('Google Sheets message sync warning:', err));
+}
+
+export async function syncSingleConversationToSecondaryBackup(conversation: Conversation): Promise<void> {
+  const cachedConvs = getCachedSecondaryConversations();
+  const existingIdx = cachedConvs.findIndex((c) => c.id === conversation.id);
+  if (existingIdx !== -1) {
+    cachedConvs[existingIdx] = conversation;
+  } else {
+    cachedConvs.unshift(conversation);
+  }
+  saveCachedSecondaryConversations(cachedConvs);
+
+  const config = getSheetsConfig();
+  if (!config.autoSyncEnabled || !config.webAppUrl) return;
+
+  sendToGoogleAppsScript({
+    action: 'backup_conversation',
+    conversation,
+  }).catch((err) => console.warn('Google Sheets conversation sync warning:', err));
+}
+
+/**
  * Fetch all backed-up records from Google Sheets Web App
  */
 export async function fetchBackupFromGoogleSheets(): Promise<{
@@ -273,6 +379,8 @@ export async function fetchBackupFromGoogleSheets(): Promise<{
   posts: Post[];
   users: User[];
   scheduledPosts: ScheduledPost[];
+  messages: DirectMessage[];
+  conversations: Conversation[];
   message: string;
 }> {
   const config = getSheetsConfig();
@@ -280,12 +388,16 @@ export async function fetchBackupFromGoogleSheets(): Promise<{
     // Return from local secondary cache
     const cachedPosts = getCachedSecondaryPosts();
     const cachedUsers = getCachedSecondaryUsers();
+    const cachedMsgs = getCachedSecondaryMessages();
+    const cachedConvs = getCachedSecondaryConversations();
     return {
-      success: cachedPosts.length > 0 || cachedUsers.length > 0,
+      success: cachedPosts.length > 0 || cachedUsers.length > 0 || cachedMsgs.length > 0,
       posts: cachedPosts,
       users: cachedUsers,
       scheduledPosts: [],
-      message: `Retrieved ${cachedPosts.length} posts from local secondary backup cache.`,
+      messages: cachedMsgs,
+      conversations: cachedConvs,
+      message: `Retrieved ${cachedPosts.length} posts and ${cachedMsgs.length} messages from local secondary cache.`,
     };
   }
 
@@ -295,14 +407,18 @@ export async function fetchBackupFromGoogleSheets(): Promise<{
   try {
     const res = await fetch(fetchUrl, { mode: 'cors' });
     const json = await res.json();
-    if (json.success && (json.posts || json.users)) {
+    if (json.success && (json.posts || json.users || json.messages)) {
       const posts = json.posts || [];
       const users = json.users || [];
       const scheduledPosts = json.scheduledPosts || [];
+      const messages = json.messages || [];
+      const conversations = json.conversations || [];
 
       // Update local secondary cache
       if (posts.length > 0) saveCachedSecondaryPosts(posts);
       if (users.length > 0) saveCachedSecondaryUsers(users);
+      if (messages.length > 0) saveCachedSecondaryMessages(messages);
+      if (conversations.length > 0) saveCachedSecondaryConversations(conversations);
 
       saveSheetsConfig({
         lastRestoreTime: new Date().toISOString(),
@@ -315,7 +431,9 @@ export async function fetchBackupFromGoogleSheets(): Promise<{
         posts,
         users,
         scheduledPosts,
-        message: `Successfully retrieved ${posts.length} posts and ${users.length} users from Google Sheets backup.`,
+        messages,
+        conversations,
+        message: `Retrieved ${posts.length} posts, ${users.length} users, and ${messages.length} messages from Google Sheets.`,
       };
     }
   } catch (err) {
@@ -324,33 +442,44 @@ export async function fetchBackupFromGoogleSheets(): Promise<{
 
   // Fallback via POST
   const postRes = await sendToGoogleAppsScript({ action: 'get_backup' });
-  if (postRes.success && postRes.data && postRes.data.posts) {
+  if (postRes.success && postRes.data && (postRes.data.posts || postRes.data.messages)) {
     const posts = postRes.data.posts || [];
     const users = postRes.data.users || [];
     const scheduled = postRes.data.scheduledPosts || [];
+    const messages = postRes.data.messages || [];
+    const conversations = postRes.data.conversations || [];
     if (posts.length > 0) saveCachedSecondaryPosts(posts);
     if (users.length > 0) saveCachedSecondaryUsers(users);
+    if (messages.length > 0) saveCachedSecondaryMessages(messages);
+    if (conversations.length > 0) saveCachedSecondaryConversations(conversations);
 
     return {
       success: true,
       posts,
       users,
       scheduledPosts: scheduled,
-      message: `Retrieved ${posts.length} posts from Google Sheets via POST.`,
+      messages,
+      conversations,
+      message: `Retrieved ${posts.length} posts and ${messages.length} messages from Google Sheets via POST.`,
     };
   }
 
   // If remote is unreachable, fallback to local secondary backup cache
   const cachedPosts = getCachedSecondaryPosts();
   const cachedUsers = getCachedSecondaryUsers();
+  const cachedMsgs = getCachedSecondaryMessages();
+  const cachedConvs = getCachedSecondaryConversations();
   return {
-    success: cachedPosts.length > 0,
+    success: cachedPosts.length > 0 || cachedMsgs.length > 0,
     posts: cachedPosts,
     users: cachedUsers,
     scheduledPosts: [],
-    message: cachedPosts.length > 0
-      ? `Retrieved ${cachedPosts.length} posts from local secondary backup.`
-      : 'No secondary backup records found.',
+    messages: cachedMsgs,
+    conversations: cachedConvs,
+    message:
+      cachedPosts.length > 0 || cachedMsgs.length > 0
+        ? `Retrieved ${cachedPosts.length} posts and ${cachedMsgs.length} messages from local secondary backup.`
+        : 'No secondary backup records found.',
   };
 }
 
@@ -444,6 +573,66 @@ export function mergeUsersWithSecondaryBackup(primaryUsers: User[]): {
   };
 }
 
+export function mergeMessagesWithSecondaryBackup(primaryMessages: DirectMessage[]): {
+  mergedMessages: DirectMessage[];
+  restoredCount: number;
+} {
+  const config = getSheetsConfig();
+  if (!config.failoverEnabled) {
+    return { mergedMessages: primaryMessages, restoredCount: 0 };
+  }
+
+  const secondaryMessages = getCachedSecondaryMessages();
+  if (!secondaryMessages || secondaryMessages.length === 0) {
+    return { mergedMessages: primaryMessages, restoredCount: 0 };
+  }
+
+  const primaryIds = new Set(primaryMessages.map((m) => m.id));
+  const missingMessages = secondaryMessages.filter((m) => !primaryIds.has(m.id));
+  if (missingMessages.length === 0) {
+    return { mergedMessages: primaryMessages, restoredCount: 0 };
+  }
+
+  const combined = [...primaryMessages, ...missingMessages].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
+
+  return {
+    mergedMessages: combined,
+    restoredCount: missingMessages.length,
+  };
+}
+
+export function mergeConversationsWithSecondaryBackup(primaryConversations: Conversation[]): {
+  mergedConversations: Conversation[];
+  restoredCount: number;
+} {
+  const config = getSheetsConfig();
+  if (!config.failoverEnabled) {
+    return { mergedConversations: primaryConversations, restoredCount: 0 };
+  }
+
+  const secondaryConvs = getCachedSecondaryConversations();
+  if (!secondaryConvs || secondaryConvs.length === 0) {
+    return { mergedConversations: primaryConversations, restoredCount: 0 };
+  }
+
+  const primaryIds = new Set(primaryConversations.map((c) => c.id));
+  const missingConvs = secondaryConvs.filter((c) => !primaryIds.has(c.id));
+  if (missingConvs.length === 0) {
+    return { mergedConversations: primaryConversations, restoredCount: 0 };
+  }
+
+  const combined = [...primaryConversations, ...missingConvs].sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  );
+
+  return {
+    mergedConversations: combined,
+    restoredCount: missingConvs.length,
+  };
+}
+
 /**
  * Raw Google Apps Script Code string for display and 1-click copy in Admin Panel
  */
@@ -455,6 +644,8 @@ export const GOOGLE_APPS_SCRIPT_CODE = `/**
 var POSTS_SHEET = 'Posts';
 var USERS_SHEET = 'Users';
 var SCHEDULED_SHEET = 'ScheduledPosts';
+var MESSAGES_SHEET = 'Messages';
+var CONVERSATIONS_SHEET = 'Conversations';
 var AUDIT_SHEET = 'AuditLogs';
 
 function doGet(e) {
@@ -478,10 +669,14 @@ function doGet(e) {
         posts: data.posts,
         users: data.users,
         scheduledPosts: data.scheduledPosts,
+        messages: data.messages,
+        conversations: data.conversations,
         timestamp: new Date().toISOString(),
         counts: {
           posts: data.posts.length,
-          users: data.users.length
+          users: data.users.length,
+          messages: data.messages.length,
+          conversations: data.conversations.length
         }
       });
     }
@@ -509,16 +704,20 @@ function doPost(e) {
       var posts = payload.posts || [];
       var users = payload.users || [];
       var scheduled = payload.scheduledPosts || [];
+      var messages = payload.messages || [];
+      var conversations = payload.conversations || [];
 
       if (posts.length > 0) upsertPosts(posts);
       if (users.length > 0) upsertUsers(users);
       if (scheduled.length > 0) upsertScheduled(scheduled);
+      if (messages.length > 0) upsertMessages(messages);
+      if (conversations.length > 0) upsertConversations(conversations);
 
-      logAudit('Full Backup Sync', posts.length + ' posts, ' + users.length + ' users');
+      logAudit('Full Backup Sync', posts.length + ' posts, ' + users.length + ' users, ' + messages.length + ' messages');
       return jsonResponse({
         success: true,
-        message: 'Synchronized ' + posts.length + ' posts and ' + users.length + ' users to Google Sheets',
-        synced: { postsCount: posts.length, usersCount: users.length }
+        message: 'Synchronized ' + posts.length + ' posts, ' + users.length + ' users, and ' + messages.length + ' messages to Google Sheets',
+        synced: { postsCount: posts.length, usersCount: users.length, messagesCount: messages.length }
       });
     }
 
@@ -534,13 +733,28 @@ function doPost(e) {
       return jsonResponse({ success: true, message: 'User backed up' });
     }
 
+    if (action === 'backup_message') {
+      if (!payload.message) return jsonResponse({ success: false, error: 'No message' });
+      upsertMessages([payload.message]);
+      if (payload.conversation) upsertConversations([payload.conversation]);
+      return jsonResponse({ success: true, message: 'Message backed up' });
+    }
+
+    if (action === 'backup_conversation') {
+      if (!payload.conversation) return jsonResponse({ success: false, error: 'No conversation' });
+      upsertConversations([payload.conversation]);
+      return jsonResponse({ success: true, message: 'Conversation backed up' });
+    }
+
     if (action === 'get_backup') {
       var backup = getAllBackupData();
       return jsonResponse({
         success: true,
         posts: backup.posts,
         users: backup.users,
-        scheduledPosts: backup.scheduledPosts
+        scheduledPosts: backup.scheduledPosts,
+        messages: backup.messages,
+        conversations: backup.conversations
       });
     }
 
@@ -578,20 +792,11 @@ function upsertPosts(postsList) {
 
   postsList.forEach(function(post) {
     var rowData = [
-      post.id || '',
-      post.authorId || '',
-      post.authorName || '',
-      post.authorHandle || '',
-      post.authorAvatar || '',
-      post.content || '',
-      post.mediaUrl || '',
-      post.createdAt || new Date().toISOString(),
-      post.likes ? post.likes.length : 0,
-      post.reposts ? post.reposts.length : 0,
-      post.bookmarks ? post.bookmarks.length : 0,
-      post.commentsCount || 0,
-      post.tags ? post.tags.join(',') : '',
-      post.isPinned ? true : false,
+      post.id || '', post.authorId || '', post.authorName || '', post.authorHandle || '',
+      post.authorAvatar || '', post.content || '', post.mediaUrl || '',
+      post.createdAt || new Date().toISOString(), post.likes ? post.likes.length : 0,
+      post.reposts ? post.reposts.length : 0, post.bookmarks ? post.bookmarks.length : 0,
+      post.commentsCount || 0, post.tags ? post.tags.join(',') : '', post.isPinned ? true : false,
       JSON.stringify(post)
     ];
 
@@ -624,22 +829,10 @@ function upsertUsers(usersList) {
     var banReason = (u.banStatus && u.banStatus.reason) ? u.banStatus.reason : '';
 
     var rowData = [
-      u.id || '',
-      u.fullName || '',
-      u.nickName || '',
-      u.email || '',
-      u.role || 'user',
-      u.isVerified ? true : false,
-      u.joinedAt || new Date().toISOString(),
-      u.bio || '',
-      u.avatarUrl || '',
-      u.bannerUrl || '',
-      u.location || '',
-      u.website || '',
-      u.followersCount || 0,
-      isBanned,
-      banReason,
-      JSON.stringify(u)
+      u.id || '', u.fullName || '', u.nickName || '', u.email || '', u.role || 'user',
+      u.isVerified ? true : false, u.joinedAt || new Date().toISOString(), u.bio || '',
+      u.avatarUrl || '', u.bannerUrl || '', u.location || '', u.website || '',
+      u.followersCount || 0, isBanned, banReason, JSON.stringify(u)
     ];
 
     var existingRow = existingMap[u.id];
@@ -679,11 +872,69 @@ function upsertScheduled(scheduledList) {
   });
 }
 
+function upsertMessages(messagesList) {
+  var headers = ['id', 'conversationId', 'senderId', 'receiverId', 'content', 'mediaUrl', 'createdAt', 'read', 'readAt', 'rawJson'];
+  var sheet = getOrCreateSheet(MESSAGES_SHEET, headers);
+  var data = sheet.getDataRange().getValues();
+  var existingMap = {};
+  for (var r = 1; r < data.length; r++) {
+    var id = String(data[r][0]);
+    if (id) existingMap[id] = r + 1;
+  }
+
+  messagesList.forEach(function(msg) {
+    var rowData = [
+      msg.id || '', msg.conversationId || '', msg.senderId || '', msg.receiverId || '',
+      msg.content || '', msg.mediaUrl || '', msg.createdAt || new Date().toISOString(),
+      msg.read ? true : false, msg.readAt || '', JSON.stringify(msg)
+    ];
+
+    var existingRow = existingMap[msg.id];
+    if (existingRow) {
+      sheet.getRange(existingRow, 1, 1, rowData.length).setValues([rowData]);
+    } else {
+      sheet.appendRow(rowData);
+      existingMap[msg.id] = sheet.getLastRow();
+    }
+  });
+}
+
+function upsertConversations(conversationsList) {
+  var headers = ['id', 'participants', 'updatedAt', 'lastMessageContent', 'lastMessageSenderId', 'rawJson'];
+  var sheet = getOrCreateSheet(CONVERSATIONS_SHEET, headers);
+  var data = sheet.getDataRange().getValues();
+  var existingMap = {};
+  for (var r = 1; r < data.length; r++) {
+    var id = String(data[r][0]);
+    if (id) existingMap[id] = r + 1;
+  }
+
+  conversationsList.forEach(function(conv) {
+    var rowData = [
+      conv.id || '', conv.participants ? conv.participants.join(',') : '',
+      conv.updatedAt || new Date().toISOString(),
+      conv.lastMessage ? (conv.lastMessage.content || '') : '',
+      conv.lastMessage ? (conv.lastMessage.senderId || '') : '',
+      JSON.stringify(conv)
+    ];
+
+    var existingRow = existingMap[conv.id];
+    if (existingRow) {
+      sheet.getRange(existingRow, 1, 1, rowData.length).setValues([rowData]);
+    } else {
+      sheet.appendRow(rowData);
+      existingMap[conv.id] = sheet.getLastRow();
+    }
+  });
+}
+
 function getAllBackupData() {
   var posts = readSheetJson(POSTS_SHEET, 14);
   var users = readSheetJson(USERS_SHEET, 15);
   var scheduled = readSheetJson(SCHEDULED_SHEET, 8);
-  return { posts: posts, users: users, scheduledPosts: scheduled };
+  var messages = readSheetJson(MESSAGES_SHEET, 9);
+  var conversations = readSheetJson(CONVERSATIONS_SHEET, 5);
+  return { posts: posts, users: users, scheduledPosts: scheduled, messages: messages, conversations: conversations };
 }
 
 function readSheetJson(sheetName, rawJsonColIndex) {
@@ -700,7 +951,7 @@ function readSheetJson(sheetName, rawJsonColIndex) {
       try {
         items.push(JSON.parse(jsonStr));
       } catch (e) {
-        items.push({ id: data[r][0], content: data[r][5] || '' });
+        items.push({ id: data[r][0], content: data[r][4] || data[r][5] || '' });
       }
     }
   }

@@ -14,10 +14,21 @@ import {
   X,
   AlertTriangle,
 } from 'lucide-react';
-import { User, Post, ScheduledPost, UserSettings } from './types';
+import {
+  User,
+  Post,
+  ScheduledPost,
+  UserSettings,
+  Conversation,
+  DirectMessage,
+} from './types';
 import {
   initStorage,
   getAllPosts,
+  getAllConversations,
+  saveAllConversations,
+  getAllMessages,
+  saveAllMessages,
   getCurrentUser,
   setCurrentUser,
   inspectBanStatus,
@@ -27,7 +38,14 @@ import {
   checkAndPublishDueScheduledPosts,
   getUserSettings,
 } from './services/storage';
-import { subscribeToPosts, subscribeToUsers, subscribeToScheduledPosts, subscribeToNotifications } from './services/firebaseService';
+import {
+  subscribeToPosts,
+  subscribeToUsers,
+  subscribeToScheduledPosts,
+  subscribeToNotifications,
+  subscribeToConversations,
+  subscribeToAllMessagesForUser,
+} from './services/firebaseService';
 import { mergePostsWithSecondaryBackup, fetchBackupFromGoogleSheets, getSheetsConfig } from './services/googleSheetsBackup';
 import { Navbar, NavTab } from './components/Navbar';
 import { RightSidebar } from './components/RightSidebar';
@@ -151,6 +169,10 @@ export default function App() {
         .then((res) => {
           if (res.success) {
             setPosts(getAllPosts());
+            const u = getCurrentUser();
+            if (u) {
+              setUnreadCount(getUnreadMessagesCount(u.id));
+            }
           }
         })
         .catch(() => {});
@@ -348,6 +370,73 @@ export default function App() {
       document.documentElement.removeEventListener('keydown', adminShortcutHandler, true);
     };
   }, []);
+
+  // Global real-time messaging subscriptions for logged-in user
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const uid = currentUser.id;
+
+    const unsubConvs = subscribeToConversations(uid, (cloudConvs) => {
+      if (!cloudConvs) return;
+      const existing = getAllConversations();
+      const map = new Map<string, Conversation>();
+      existing.forEach((c) => map.set(c.id, c));
+
+      cloudConvs.forEach((cloudC) => {
+        const localC = map.get(cloudC.id);
+        if (!localC) {
+          map.set(cloudC.id, cloudC);
+        } else {
+          const localTime = new Date(localC.updatedAt || 0).getTime();
+          const cloudTime = new Date(cloudC.updatedAt || 0).getTime();
+          if (cloudTime > localTime || (!localC.lastMessage && cloudC.lastMessage)) {
+            map.set(cloudC.id, cloudC);
+          } else if (
+            cloudC.lastMessage &&
+            localC.lastMessage &&
+            cloudC.lastMessage.id === localC.lastMessage.id &&
+            cloudC.lastMessage.read &&
+            !localC.lastMessage.read
+          ) {
+            map.set(cloudC.id, { ...localC, lastMessage: cloudC.lastMessage });
+          }
+        }
+      });
+
+      saveAllConversations(Array.from(map.values()));
+      window.dispatchEvent(new CustomEvent('pulsex-message-updated'));
+    });
+
+    const unsubUserMsgs = subscribeToAllMessagesForUser(uid, (cloudMsgs) => {
+      if (!cloudMsgs) return;
+      const existing = getAllMessages();
+      const map = new Map<string, DirectMessage>();
+      existing.forEach((m) => map.set(m.id, m));
+
+      cloudMsgs.forEach((cloudM) => {
+        const localM = map.get(cloudM.id);
+        if (!localM) {
+          map.set(cloudM.id, cloudM);
+        } else {
+          map.set(cloudM.id, {
+            ...cloudM,
+            read: Boolean(localM.read || cloudM.read),
+            readAt: cloudM.readAt || localM.readAt,
+          });
+        }
+      });
+
+      const merged = Array.from(map.values());
+      saveAllMessages(merged);
+      setUnreadCount(merged.filter((m) => m.receiverId === uid && !m.read).length);
+      window.dispatchEvent(new CustomEvent('pulsex-message-updated'));
+    });
+
+    return () => {
+      unsubConvs();
+      unsubUserMsgs();
+    };
+  }, [currentUser?.id]);
 
   const handleOpenAuth = (initialTab: 'login' | 'signup' | 'forgot' = 'login') => {
     setAuthInitialTab(initialTab);
