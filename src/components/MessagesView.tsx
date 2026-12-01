@@ -78,10 +78,19 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     return Boolean(matchName || matchHandle || matchLastMessage || matchThreadMessage);
   });
 
+  const dedupeById = <T extends { id: string }>(items: T[]): T[] => {
+    const seen = new Set<string>();
+    return items.filter((item) => {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+  };
+
   // Load conversations
   const loadConversations = () => {
     if (!currentUser) return;
-    const userConvs = getConversationsForUser(currentUser.id);
+    const userConvs = dedupeById(getConversationsForUser(currentUser.id));
     setConversations(userConvs);
 
     // If initial target user is passed, find or create conversation
@@ -100,7 +109,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   // Load active conversation messages and mark as read
   useEffect(() => {
     if (activeConversationId && currentUser) {
-      const msgs = getMessages(activeConversationId);
+      const msgs = dedupeById(getMessages(activeConversationId));
       setMessages(msgs);
       markMessagesAsRead(activeConversationId, currentUser.id);
 
@@ -116,7 +125,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     if (!currentUser) return;
     const unsub = subscribeToConversations(currentUser.id, (cloudConvs) => {
       if (cloudConvs && cloudConvs.length > 0) {
-        setConversations(cloudConvs);
+        setConversations(dedupeById(cloudConvs));
       }
     });
     return () => unsub();
@@ -126,7 +135,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     if (!activeConversationId || !currentUser) return;
     const unsub = subscribeToMessages(activeConversationId, (cloudMsgs) => {
       if (cloudMsgs && cloudMsgs.length > 0) {
-        setMessages(cloudMsgs);
+        setMessages(dedupeById(cloudMsgs));
         markMessagesAsRead(activeConversationId, currentUser.id);
         setTimeout(() => {
           messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -142,7 +151,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
       if (!currentUser) return;
       loadConversations();
       if (activeConversationId) {
-        setMessages(getMessages(activeConversationId));
+        setMessages(dedupeById(getMessages(activeConversationId)));
         markMessagesAsRead(activeConversationId, currentUser.id);
         setTimeout(() => {
           messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -197,7 +206,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     if (res.success && res.message) {
       setMessageInput('');
       setSelectedMedia(null);
-      setMessages((prev) => [...prev, res.message!]);
+      setMessages((prev) => dedupeById([...prev, res.message!]));
       loadConversations();
       setTimeout(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });

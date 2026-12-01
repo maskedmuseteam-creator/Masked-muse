@@ -63,11 +63,31 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
+/**
+ * Recursively remove any properties with value `undefined` before writing to Firestore,
+ * since Firestore throws "Unsupported field value: undefined".
+ */
+function stripUndefined<T>(input: T): T {
+  if (Array.isArray(input)) {
+    return input.map((item) => stripUndefined(item)) as unknown as T;
+  }
+  if (input !== null && typeof input === 'object') {
+    const cleaned: Record<string, unknown> = {};
+    Object.entries(input as Record<string, unknown>).forEach(([key, val]) => {
+      if (val !== undefined) {
+        cleaned[key] = stripUndefined(val);
+      }
+    });
+    return cleaned as T;
+  }
+  return input;
+}
+
 // ----------------- USERS -----------------
 export async function saveUserToFirestore(user: User): Promise<void> {
   const path = `users/${user.id}`;
   try {
-    await setDoc(doc(db, 'users', user.id), user, { merge: true });
+    await setDoc(doc(db, 'users', user.id), stripUndefined(user), { merge: true });
   } catch (error) {
     console.warn(`Firestore user sync notice (${path}):`, error);
   }
@@ -106,7 +126,7 @@ export function subscribeToUsers(onUpdate: (users: User[]) => void) {
 export async function savePostToFirestore(post: Post): Promise<void> {
   const path = `posts/${post.id}`;
   try {
-    await setDoc(doc(db, 'posts', post.id), post);
+    await setDoc(doc(db, 'posts', post.id), stripUndefined(post));
   } catch (error) {
     console.warn(`Firestore post save notice (${path}):`, error);
   }
@@ -115,7 +135,7 @@ export async function savePostToFirestore(post: Post): Promise<void> {
 export async function updatePostInFirestore(postId: string, updates: Partial<Post>): Promise<void> {
   const path = `posts/${postId}`;
   try {
-    await updateDoc(doc(db, 'posts', postId), updates);
+    await updateDoc(doc(db, 'posts', postId), stripUndefined(updates));
   } catch (error) {
     console.warn(`Firestore post update notice (${path}):`, error);
   }
@@ -154,7 +174,7 @@ export function subscribeToPosts(onUpdate: (posts: Post[]) => void) {
 export async function saveCommentToFirestore(comment: Comment): Promise<void> {
   const path = `comments/${comment.id}`;
   try {
-    await setDoc(doc(db, 'comments', comment.id), comment);
+    await setDoc(doc(db, 'comments', comment.id), stripUndefined(comment));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -185,7 +205,7 @@ export function subscribeToComments(postId: string, onUpdate: (comments: Comment
 export async function saveConversationToFirestore(conv: Conversation): Promise<void> {
   const path = `conversations/${conv.id}`;
   try {
-    await setDoc(doc(db, 'conversations', conv.id), conv, { merge: true });
+    await setDoc(doc(db, 'conversations', conv.id), stripUndefined(conv), { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -224,7 +244,7 @@ export function subscribeToConversations(userId: string, onUpdate: (convs: Conve
 export async function saveMessageToFirestore(message: DirectMessage): Promise<void> {
   const path = `messages/${message.id}`;
   try {
-    await setDoc(doc(db, 'messages', message.id), message);
+    await setDoc(doc(db, 'messages', message.id), stripUndefined(message));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -272,7 +292,7 @@ export async function markMessagesAsReadInFirestore(conversationId: string, user
 export async function saveScheduledPostToFirestore(post: ScheduledPost): Promise<void> {
   const path = `scheduled/${post.id}`;
   try {
-    await setDoc(doc(db, 'scheduled', post.id), post);
+    await setDoc(doc(db, 'scheduled', post.id), stripUndefined(post));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -284,7 +304,7 @@ export async function updateScheduledPostInFirestore(
 ): Promise<void> {
   const path = `scheduled/${scheduledId}`;
   try {
-    await updateDoc(doc(db, 'scheduled', scheduledId), updates);
+    await updateDoc(doc(db, 'scheduled', scheduledId), stripUndefined(updates));
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -344,7 +364,7 @@ export function subscribeToScheduledPosts(
 export async function saveNotificationToFirestore(notification: NotificationItem): Promise<void> {
   const path = `notifications/${notification.id}`;
   try {
-    await setDoc(doc(db, 'notifications', notification.id), notification, { merge: true });
+    await setDoc(doc(db, 'notifications', notification.id), stripUndefined(notification), { merge: true });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

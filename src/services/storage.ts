@@ -1194,7 +1194,7 @@ export function sendMessage(
     senderId: sender.id,
     receiverId,
     content: content.trim(),
-    mediaUrl: mediaUrl || undefined,
+    ...(mediaUrl ? { mediaUrl } : {}),
     createdAt: now,
     read: false,
   };
