@@ -51,7 +51,7 @@ export const BanNoticeModal: React.FC<BanNoticeModalProps> = ({
               <span>Official Reason for Ban</span>
             </div>
             <p className="text-sm text-slate-200 leading-relaxed font-normal">
-              "{banInfo.reason || 'Violation of PulseX community guidelines and safety standards.'}"
+              "{banInfo.reason || 'Violation of MaskedMuse community guidelines and safety standards.'}"
             </p>
           </div>
 

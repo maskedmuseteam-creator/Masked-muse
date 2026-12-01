@@ -143,7 +143,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
           </div>
 
           <p className="text-sm text-slate-200 mt-3 leading-relaxed font-normal">
-            {profileUser.bio || 'Exploring the digital sphere on PulseX.'}
+            {profileUser.bio || 'Exploring the digital sphere on MaskedMuse.'}
           </p>
 
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-400 mt-3">

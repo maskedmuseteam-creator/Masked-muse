@@ -16,7 +16,7 @@ interface RightSidebarProps {
 }
 
 const TRENDING_TOPICS = [
-  { tag: 'PulseX', postsCount: '1.4K', category: 'Platform' },
+  { tag: 'MaskedMuse', postsCount: '1.4K', category: 'Platform' },
   { tag: 'Architecture', postsCount: '890', category: 'Design' },
   { tag: 'Engineering', postsCount: '620', category: 'Tech' },
   { tag: 'Minimalism', postsCount: '450', category: 'Lifestyle' },
@@ -48,7 +48,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
           <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
           <input
             type="text"
-            placeholder="Search PulseX or @handles..."
+            placeholder="Search MaskedMuse or @handles..."
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             className="w-full pl-10 pr-4 py-2.5 bg-slate-900 border border-slate-800 rounded-2xl text-xs text-white placeholder-slate-500 focus:outline-none focus:border-blue-500 transition-colors shadow-sm"
@@ -69,7 +69,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-sm font-bold text-white flex items-center gap-1.5">
             <TrendingUp className="w-4 h-4 text-blue-400" />
-            <span>Trending on PulseX</span>
+            <span>Trending on MaskedMuse</span>
           </h3>
           {selectedTag && (
             <button
@@ -167,7 +167,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = ({
             </button>
           )}
         </div>
-        <p>© 2026 PulseX Platform Inc. All rights reserved.</p>
+        <p>© 2026 MaskedMuse Platform Inc. All rights reserved.</p>
       </div>
     </aside>
   );

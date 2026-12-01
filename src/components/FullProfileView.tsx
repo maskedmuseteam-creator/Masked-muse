@@ -69,9 +69,16 @@ export const FullProfileView: React.FC<FullProfileViewProps> = ({
   const users = getAllUsers();
   const effectiveHandle = targetHandle || currentUser?.nickName || '';
   const cleanHandle = effectiveHandle.toLowerCase();
+  const withAt = cleanHandle.startsWith('@') ? cleanHandle : '@' + cleanHandle;
+  const withoutAt = cleanHandle.startsWith('@') ? cleanHandle.substring(1) : cleanHandle;
 
   const profileUser = users.find(
-    (u) => u.nickName.toLowerCase() === cleanHandle || u.id === targetHandle
+    (u) =>
+      u.nickName.toLowerCase() === cleanHandle ||
+      u.nickName.toLowerCase() === withAt ||
+      u.nickName.toLowerCase() === withoutAt ||
+      u.id === targetHandle ||
+      u.fullName.toLowerCase() === cleanHandle
   );
 
   const isOwnProfile = currentUser && profileUser && currentUser.id === profileUser.id;
@@ -326,7 +333,7 @@ export const FullProfileView: React.FC<FullProfileViewProps> = ({
           ) : (
             <div className="w-full h-full bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-blue-700/30 via-slate-900/60 to-slate-950 flex items-center justify-center">
               <span className="text-xs font-mono text-slate-500 tracking-widest uppercase">
-                PulseX Decentral Space
+                MaskedMuse Decentral Space
               </span>
             </div>
           )}
@@ -469,7 +476,7 @@ export const FullProfileView: React.FC<FullProfileViewProps> = ({
                   {profileUser.fullName}
                 </h2>
                 {profileUser.isVerified && (
-                  <span title="Verified PulseX Member">
+                  <span title="Verified MaskedMuse Member">
                     <ShieldCheck className="w-5 h-5 text-blue-400" />
                   </span>
                 )}

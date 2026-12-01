@@ -306,7 +306,9 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
 
                     {/* Notification headline */}
                     <div className="text-xs text-slate-300 mb-2">
-                      {isMention ? (
+                      {isWarning ? (
+                        <span className="text-red-400 font-semibold">issued an Admin &amp; Safety Warning</span>
+                      ) : isMention ? (
                         <span>
                           mentioned you in a post tagging{' '}
                           <span className="text-indigo-400 font-semibold font-mono">

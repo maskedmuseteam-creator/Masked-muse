@@ -134,7 +134,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       email: email.trim().toLowerCase(),
       password: password,
       avatarUrl: '/src/assets/images/avatar_tech_dev_1793017960598.jpg',
-      bio: 'New explorer on PulseX.',
+      bio: 'New explorer on MaskedMuse.',
       joinedAt: new Date().toISOString(),
       role: 'user',
       isVerified: false,
@@ -148,7 +148,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     saveAllUsers(allUsers);
     setCurrentUser(newUser);
 
-    setSuccessMessage('Account created successfully! Welcome to PulseX.');
+    setSuccessMessage('Account created successfully! Welcome to MaskedMuse.');
     setTimeout(() => {
       onSuccess(newUser);
       onClose();
@@ -209,7 +209,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
     const user = getUserByEmail(forgotEmail);
     if (!user) {
-      setErrorMessage('No PulseX account found registered with this email address.');
+      setErrorMessage('No MaskedMuse account found registered with this email address.');
       return;
     }
 
@@ -302,8 +302,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             ⚡
           </div>
           <h2 className="text-xl font-bold tracking-tight text-white">
-            {activeTab === 'signup' && 'Create your PulseX Account'}
-            {activeTab === 'login' && 'Sign in to PulseX'}
+            {activeTab === 'signup' && 'Create your MaskedMuse Account'}
+            {activeTab === 'login' && 'Sign in to MaskedMuse'}
             {activeTab === 'forgot' && 'Reset your Password'}
           </h2>
           <p className="text-xs text-slate-400 mt-1">

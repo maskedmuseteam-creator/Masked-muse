@@ -174,8 +174,8 @@ export const PostCard: React.FC<PostCardProps> = ({
     if (navigator.share && typeof navigator.share === 'function') {
       try {
         await navigator.share({
-          title: `${post.authorName} on PulseX`,
-          text: `"${post.content.slice(0, 100)}${post.content.length > 100 ? '...' : ''}" - View on PulseX (Temporary 24h Link)`,
+          title: `${post.authorName} on MaskedMuse`,
+          text: `"${post.content.slice(0, 100)}${post.content.length > 100 ? '...' : ''}" - View on MaskedMuse (Temporary 24h Link)`,
           url: shareUrl,
         });
         setShareFeedback('Shared successfully!');
@@ -241,7 +241,7 @@ export const PostCard: React.FC<PostCardProps> = ({
       if (res.success) {
         setReportModalOpen(false);
         setReportDetails('');
-        setReportToast('Report submitted. Thank you for keeping PulseX safe.');
+        setReportToast('Report submitted. Thank you for keeping MaskedMuse safe.');
         setTimeout(() => setReportToast(null), 4000);
         onPostUpdated();
       } else {
@@ -365,6 +365,14 @@ export const PostCard: React.FC<PostCardProps> = ({
         </div>
       )}
 
+      {/* Restored from Secondary Backup (Google Sheets) badge */}
+      {post.isRestoredFromSecondary && (
+        <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-400 bg-emerald-950/40 border border-emerald-500/20 px-2.5 py-1 rounded-lg mb-2.5">
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>Restored from Secondary Backup (Google Sheets)</span>
+        </div>
+      )}
+
       <div className="flex items-start gap-3">
         {/* Author Avatar */}
         <button
@@ -391,6 +399,13 @@ export const PostCard: React.FC<PostCardProps> = ({
               >
                 {post.authorName}
               </button>
+              {(post.authorHandle?.toLowerCase() === '@maskedmuseteam' ||
+                post.authorName?.toLowerCase().includes('masked muse')) && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm shadow-blue-500/20 shrink-0">
+                  <CheckCircle2 className="w-3 h-3 text-blue-200" />
+                  <span>Dev Team</span>
+                </span>
+              )}
               <button
                 onClick={() => onAuthorClick && onAuthorClick(post.authorHandle)}
                 className="text-blue-400 font-mono text-xs hover:underline truncate"

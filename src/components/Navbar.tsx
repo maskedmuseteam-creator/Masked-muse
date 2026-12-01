@@ -60,7 +60,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               ⚡
             </div>
             <div>
-              <span className="text-xl font-bold tracking-tight text-white block">PulseX</span>
+              <span className="text-xl font-bold tracking-tight text-white block">MaskedMuse</span>
               <span className="text-[10px] text-slate-500 uppercase tracking-widest font-mono">
                 Decentral Network
               </span>

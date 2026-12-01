@@ -21,6 +21,12 @@ import {
   fetchNotificationsFromFirestore,
   subscribeToNotifications,
 } from './firebaseService';
+import {
+  mergePostsWithSecondaryBackup,
+  mergeUsersWithSecondaryBackup,
+  syncSinglePostToSecondaryBackup,
+  syncSingleUserToSecondaryBackup,
+} from './googleSheetsBackup';
 
 const STORAGE_KEYS = {
   USERS: 'pulsex_users_v2_firebase',
@@ -57,7 +63,7 @@ export function initStorage(): void {
   }
 
   if (!localStorage.getItem(STORAGE_KEYS.USERS)) {
-    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(INITIAL_USERS));
+    localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify([MASKED_MUSE_TEAM_USER]));
   }
   if (!localStorage.getItem(STORAGE_KEYS.POSTS)) {
     localStorage.setItem(STORAGE_KEYS.POSTS, JSON.stringify(INITIAL_POSTS));
@@ -102,17 +108,20 @@ export function getAllUsers(): User[] {
     if (updated) {
       localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
     }
-    return users;
+    const { mergedUsers } = mergeUsersWithSecondaryBackup(users);
+    return mergedUsers;
   } catch (e) {
-    return INITIAL_USERS;
+    const { mergedUsers } = mergeUsersWithSecondaryBackup(INITIAL_USERS);
+    return mergedUsers;
   }
 }
 
 export function saveAllUsers(users: User[]): void {
   localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
-  // Sync each user to Firestore
+  // Sync each user to Firestore and secondary backup
   users.forEach((user) => {
     saveUserToFirestore(user).catch((err) => console.warn('Firestore user sync:', err));
+    syncSingleUserToSecondaryBackup(user).catch(() => {});
   });
 }
 
@@ -140,6 +149,76 @@ export function getUserByHandle(handle: string): User | undefined {
   const clean = handle.startsWith('@') ? handle.toLowerCase() : '@' + handle.toLowerCase();
   const users = getAllUsers();
   return users.find((u) => u.nickName.toLowerCase() === clean);
+}
+
+// Official Masked Muse Developer Team identity for platform broadcasts & admin announcements
+export const MASKED_MUSE_TEAM_USER: User = {
+  id: 'usr_masked_muse_dev_team',
+  fullName: 'Masked Muse developer Team',
+  nickName: '@maskedmuseteam',
+  email: 'maskedmuseteam@gmail.com',
+  password: 'maskedmuseteam_secure_admin',
+  avatarUrl: '/src/assets/images/avatar_tech_dev_1793017960598.jpg',
+  bannerUrl: '/src/assets/images/post_desk_setup_1793017961952.jpg',
+  bio: 'Official Platform Architecture & Core Development Team. Announcements, release notes, system health updates, and platform moderation dispatches.',
+  location: 'Global Dev Hub',
+  website: 'https://maskedmuseteam.dev',
+  joinedAt: '2026-01-01T00:00:00.000Z',
+  role: 'admin',
+  isVerified: true,
+  following: [],
+  followersCount: 2480,
+  banStatus: { isBanned: false, type: 'none' },
+};
+
+export function getOrCreateMaskedMuseTeamUser(): User {
+  const users = getAllUsers();
+  let team = users.find(
+    (u) =>
+      u.id === MASKED_MUSE_TEAM_USER.id ||
+      u.nickName.toLowerCase() === '@maskedmuseteam' ||
+      u.nickName.toLowerCase() === 'maskedmuseteam' ||
+      u.email.toLowerCase() === 'maskedmuseteam@gmail.com' ||
+      u.fullName.toLowerCase() === 'masked muse developer team'
+  );
+
+  if (!team) {
+    team = { ...MASKED_MUSE_TEAM_USER };
+    users.unshift(team);
+    saveAllUsers(users);
+  } else {
+    // Keep official profile metadata pristine and aligned
+    let updated = false;
+    if (team.fullName !== 'Masked Muse developer Team') {
+      team.fullName = 'Masked Muse developer Team';
+      updated = true;
+    }
+    if (team.nickName !== '@maskedmuseteam') {
+      team.nickName = '@maskedmuseteam';
+      updated = true;
+    }
+    if (team.role !== 'admin') {
+      team.role = 'admin';
+      updated = true;
+    }
+    if (!team.avatarUrl) {
+      team.avatarUrl = MASKED_MUSE_TEAM_USER.avatarUrl;
+      updated = true;
+    }
+    if (team.isVerified !== true) {
+      team.isVerified = true;
+      updated = true;
+    }
+    if (updated) {
+      const idx = users.findIndex((u) => u.id === team!.id);
+      if (idx !== -1) {
+        users[idx] = team;
+        saveAllUsers(users);
+      }
+    }
+  }
+
+  return team;
 }
 
 // ----------------- PROFILE MODIFICATION & ACCOUNTS CENTER -----------------
@@ -193,6 +272,15 @@ export function updateUserProfile(
   }
   if (updates.website !== undefined) {
     currentUser.website = updates.website.trim();
+  }
+
+  // If account was marked by Admin to change info, mark as resolved upon profile update
+  if (currentUser.adminChangeMark?.isMarked && !currentUser.adminChangeMark.resolved) {
+    currentUser.adminChangeMark = {
+      ...currentUser.adminChangeMark,
+      resolved: true,
+      resolvedAt: new Date().toISOString(),
+    };
   }
 
   users[index] = currentUser;
@@ -293,7 +381,7 @@ export function getUserActivationLogs(userId: string): ActivationLog[] {
       id: `act_${Date.now()}_3`,
       userId,
       action: 'Security Identity Verification',
-      device: 'PulseX Cryptographic Client',
+      device: 'MaskedMuse Cryptographic Client',
       ipAddress: '198.51.100.42',
       location: 'San Francisco, CA, United States',
       timestamp: new Date(Date.now() - 24 * 3600 * 1000).toISOString(),
@@ -502,9 +590,12 @@ export function getAllPosts(): Post[] {
   initStorage();
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.POSTS);
-    return raw ? JSON.parse(raw) : INITIAL_POSTS;
+    const primaryPosts: Post[] = raw ? JSON.parse(raw) : INITIAL_POSTS;
+    const { mergedPosts } = mergePostsWithSecondaryBackup(primaryPosts);
+    return mergedPosts;
   } catch (e) {
-    return INITIAL_POSTS;
+    const { mergedPosts } = mergePostsWithSecondaryBackup(INITIAL_POSTS);
+    return mergedPosts;
   }
 }
 
@@ -548,6 +639,9 @@ export function createPost(
 
   // Sync to Firebase Firestore
   savePostToFirestore(newPost).catch((err) => console.warn('Firestore createPost:', err));
+
+  // Sync to Secondary Backup (Google Sheets & local secondary cache)
+  syncSinglePostToSecondaryBackup(newPost).catch(() => {});
 
   // Trigger @mentions notifications for tagged users
   triggerMentionNotifications(newPost.content, author, newPost.id);
@@ -1283,6 +1377,263 @@ export function adminUnbanUser(userId: string): { success: boolean; message: str
   return { success: true, message: `${user.fullName} (${user.nickName}) has been unbanned.` };
 }
 
+export function adminUpdateUserInfo(
+  userId: string,
+  updates: {
+    fullName?: string;
+    nickName?: string;
+    email?: string;
+    password?: string;
+    role?: 'user' | 'moderator' | 'admin';
+    isVerified?: boolean;
+    bio?: string;
+    location?: string;
+    website?: string;
+    avatarUrl?: string;
+    bannerUrl?: string;
+    followersCount?: number;
+  },
+  adminWarningNote?: string
+): { success: boolean; message: string; user?: User } {
+  const users = getAllUsers();
+  const index = users.findIndex((u) => u.id === userId);
+  if (index === -1) {
+    return { success: false, message: 'User not found.' };
+  }
+
+  const target = { ...users[index] };
+
+  // Validate handle uniqueness
+  if (updates.nickName !== undefined && updates.nickName.trim()) {
+    let cleanNick = updates.nickName.trim();
+    if (!cleanNick.startsWith('@')) cleanNick = '@' + cleanNick;
+    if (cleanNick.toLowerCase() !== target.nickName.toLowerCase()) {
+      const taken = users.some(
+        (u) => u.id !== userId && u.nickName.toLowerCase() === cleanNick.toLowerCase()
+      );
+      if (taken) {
+        return { success: false, message: `Handle ${cleanNick} is already taken by another user.` };
+      }
+      target.nickName = cleanNick;
+    }
+  }
+
+  // Validate email uniqueness
+  if (updates.email !== undefined && updates.email.trim()) {
+    const cleanEmail = updates.email.trim();
+    if (cleanEmail.toLowerCase() !== target.email.toLowerCase()) {
+      const emailTaken = users.some(
+        (u) => u.id !== userId && u.email.trim().toLowerCase() === cleanEmail.toLowerCase()
+      );
+      if (emailTaken) {
+        return { success: false, message: `Email ${cleanEmail} is already used by another account.` };
+      }
+      target.email = cleanEmail;
+    }
+  }
+
+  if (updates.fullName !== undefined && updates.fullName.trim()) {
+    target.fullName = updates.fullName.trim();
+  }
+  if (updates.password !== undefined && updates.password.trim()) {
+    target.password = updates.password.trim();
+  }
+  if (updates.role !== undefined) {
+    target.role = updates.role;
+  }
+  if (updates.isVerified !== undefined) {
+    target.isVerified = updates.isVerified;
+  }
+  if (updates.bio !== undefined) {
+    target.bio = updates.bio.trim();
+  }
+  if (updates.location !== undefined) {
+    target.location = updates.location.trim();
+  }
+  if (updates.website !== undefined) {
+    target.website = updates.website.trim();
+  }
+  if (updates.avatarUrl !== undefined) {
+    target.avatarUrl = updates.avatarUrl.trim();
+  }
+  if (updates.bannerUrl !== undefined) {
+    target.bannerUrl = updates.bannerUrl.trim();
+  }
+  if (updates.followersCount !== undefined && !isNaN(Number(updates.followersCount))) {
+    target.followersCount = Math.max(0, Number(updates.followersCount));
+  }
+
+  // Optional admin warning note attached to this change
+  if (adminWarningNote && adminWarningNote.trim()) {
+    const now = new Date().toISOString();
+    const warningList = target.guidelineWarnings ? [...target.guidelineWarnings] : [];
+    warningList.push({
+      id: `wrn_adm_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      reason: `Admin Profile Modification Notice: ${adminWarningNote.trim()}`,
+      timestamp: now,
+      issuedBy: 'Rahin (Root Admin)',
+    });
+    target.guidelineWarnings = warningList;
+
+    const allNotifs = getAllNotifications();
+    const notifItem: NotificationItem = {
+      id: `ntf_adm_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      recipientId: userId,
+      actorId: 'usr_masked_muse_dev_team',
+      actorName: 'MaskedMuse Admin Team',
+      actorHandle: '@maskedmuseteam',
+      actorAvatar: MASKED_MUSE_TEAM_USER.avatarUrl,
+      type: 'guideline_warning',
+      postSnippet: `An administrator updated your account details. Warning / Reason: ${adminWarningNote.trim()}`,
+      createdAt: now,
+      read: false,
+    };
+    allNotifs.unshift(notifItem);
+    saveAllNotifications(allNotifs);
+    saveNotificationToFirestore(notifItem).catch(() => {});
+  }
+
+  users[index] = target;
+  saveAllUsers(users);
+
+  // Sync updated author details in posts
+  const posts = getAllPosts();
+  let postsChanged = false;
+  posts.forEach((p) => {
+    if (p.authorId === userId) {
+      p.authorName = target.fullName;
+      p.authorHandle = target.nickName;
+      if (target.avatarUrl) p.authorAvatar = target.avatarUrl;
+      updatePostInFirestore(p.id, {
+        authorName: p.authorName,
+        authorHandle: p.authorHandle,
+        authorAvatar: p.authorAvatar,
+      }).catch(() => {});
+      postsChanged = true;
+    }
+  });
+  if (postsChanged) {
+    saveAllPosts(posts);
+  }
+
+  const current = getCurrentUser();
+  if (current && current.id === userId) {
+    setCurrentUser(target);
+  }
+
+  addActivationLog(userId, 'Account details updated by Admin', 'warning', 'Modified by Root Admin (Rahin)');
+
+  return {
+    success: true,
+    message: `Updated all account details for ${target.fullName} (${target.nickName}).`,
+    user: target,
+  };
+}
+
+export function adminMarkUserToChange(
+  userId: string,
+  config: {
+    isMarked: boolean;
+    fieldsToChange: string[];
+    warningMessage: string;
+    issueOfficialWarning?: boolean;
+  }
+): { success: boolean; message: string; user?: User } {
+  const users = getAllUsers();
+  const index = users.findIndex((u) => u.id === userId);
+  if (index === -1) {
+    return { success: false, message: 'User not found.' };
+  }
+
+  const target = { ...users[index] };
+  const now = new Date().toISOString();
+
+  if (!config.isMarked) {
+    target.adminChangeMark = {
+      isMarked: false,
+      fieldsToChange: [],
+      warningMessage: '',
+      markedAt: target.adminChangeMark?.markedAt || now,
+      markedBy: 'Rahin',
+      resolved: true,
+      resolvedAt: now,
+    };
+    users[index] = target;
+    saveAllUsers(users);
+
+    const current = getCurrentUser();
+    if (current && current.id === userId) {
+      setCurrentUser(target);
+    }
+
+    return {
+      success: true,
+      message: `Admin change mark cleared for ${target.fullName} (${target.nickName}).`,
+      user: target,
+    };
+  }
+
+  target.adminChangeMark = {
+    isMarked: true,
+    fieldsToChange: config.fieldsToChange,
+    warningMessage: config.warningMessage.trim(),
+    markedAt: now,
+    markedBy: 'Rahin',
+    resolved: false,
+  };
+
+  if (config.issueOfficialWarning) {
+    const warningList = target.guidelineWarnings ? [...target.guidelineWarnings] : [];
+    warningList.push({
+      id: `wrn_chg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      reason: `Admin Change Required (${config.fieldsToChange.join(', ') || 'Profile'}): ${config.warningMessage.trim()}`,
+      timestamp: now,
+      issuedBy: 'Rahin (Root Admin)',
+    });
+    target.guidelineWarnings = warningList;
+  }
+
+  users[index] = target;
+  saveAllUsers(users);
+
+  // Send urgent notification to the user
+  const allNotifs = getAllNotifications();
+  const fieldsText = config.fieldsToChange.length > 0 ? config.fieldsToChange.join(', ') : 'Account Details';
+  const notifItem: NotificationItem = {
+    id: `ntf_mark_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+    recipientId: userId,
+    actorId: 'usr_masked_muse_dev_team',
+    actorName: 'MaskedMuse Admin Warning',
+    actorHandle: '@maskedmuseteam',
+    actorAvatar: MASKED_MUSE_TEAM_USER.avatarUrl,
+    type: 'guideline_warning',
+    postSnippet: `Action Required — Admin marked [${fieldsText}] to change: ${config.warningMessage.trim()}`,
+    createdAt: now,
+    read: false,
+  };
+  allNotifs.unshift(notifItem);
+  saveAllNotifications(allNotifs);
+  saveNotificationToFirestore(notifItem).catch(() => {});
+
+  const current = getCurrentUser();
+  if (current && current.id === userId) {
+    setCurrentUser(target);
+  }
+
+  addActivationLog(
+    userId,
+    'Admin Warning: Account marked to change',
+    'alert',
+    `Fields: ${fieldsText}`
+  );
+
+  return {
+    success: true,
+    message: `Marked ${target.fullName} (${target.nickName}) to change [${fieldsText}] with an Admin Warning.`,
+    user: target,
+  };
+}
+
 export function deletePost(postId: string, userId: string): { success: boolean; error?: string } {
   const posts = getAllPosts();
   const post = posts.find((p) => p.id === postId);
@@ -1415,7 +1766,7 @@ export function adminSetReportStatus(
         reason: violationReason,
         deletedPostSnippet: postSnippet,
         timestamp: new Date().toISOString(),
-        issuedBy: 'PulseX Safety System',
+        issuedBy: 'MaskedMuse Safety System',
       };
 
       authorUser.guidelineWarnings = authorUser.guidelineWarnings || [];
@@ -1435,7 +1786,7 @@ export function adminSetReportStatus(
         id: `ntf_wrn_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         recipientId: authorId,
         actorId: 'system_safety',
-        actorName: 'PulseX Safety Team',
+        actorName: 'MaskedMuse Safety Team',
         actorHandle: '@safety',
         type: 'guideline_warning' as any,
         postSnippet: `Your post ("${postSnippet}") was removed for violating platform rules: ${violationReason}`,
@@ -1610,6 +1961,7 @@ export function publishScheduledPostNow(scheduledId: string): { success: boolean
   posts.unshift(newPost);
   saveAllPosts(posts);
   savePostToFirestore(newPost).catch((err) => console.warn('Firestore publish error:', err));
+  syncSinglePostToSecondaryBackup(newPost).catch(() => {});
 
   // Trigger @mentions notifications
   triggerMentionNotifications(
@@ -1678,6 +2030,7 @@ export async function checkAndPublishDueScheduledPosts(): Promise<Post[]> {
 
     // Write post to Firestore and remove scheduled doc
     savePostToFirestore(newPost).catch((err) => console.warn('Sync due post to firestore:', err));
+    syncSinglePostToSecondaryBackup(newPost).catch(() => {});
     deleteScheduledPostFromFirestore(item.id).catch((err) => console.warn('Remove due scheduled post:', err));
   }
 

@@ -16,19 +16,19 @@ interface TrendAnalyticsChartProps {
   selectedTag?: string | null;
 }
 
-// 7-day trend data for PulseX hashtags
+// 7-day trend data for MaskedMuse hashtags
 const SEVEN_DAY_DATA = [
-  { day: 'Oct 20', PulseX: 420, Architecture: 310, Engineering: 240, Minimalism: 180, Dev: 150 },
-  { day: 'Oct 21', PulseX: 580, Architecture: 390, Engineering: 290, Minimalism: 210, Dev: 190 },
-  { day: 'Oct 22', PulseX: 740, Architecture: 480, Engineering: 350, Minimalism: 270, Dev: 220 },
-  { day: 'Oct 23', PulseX: 920, Architecture: 610, Engineering: 430, Minimalism: 320, Dev: 260 },
-  { day: 'Oct 24', PulseX: 1110, Architecture: 710, Engineering: 500, Minimalism: 370, Dev: 310 },
-  { day: 'Oct 25', PulseX: 1290, Architecture: 800, Engineering: 560, Minimalism: 410, Dev: 350 },
-  { day: 'Oct 26', PulseX: 1450, Architecture: 890, Engineering: 620, Minimalism: 450, Dev: 380 },
+  { day: 'Oct 20', MaskedMuse: 420, Architecture: 310, Engineering: 240, Minimalism: 180, Dev: 150 },
+  { day: 'Oct 21', MaskedMuse: 580, Architecture: 390, Engineering: 290, Minimalism: 210, Dev: 190 },
+  { day: 'Oct 22', MaskedMuse: 740, Architecture: 480, Engineering: 350, Minimalism: 270, Dev: 220 },
+  { day: 'Oct 23', MaskedMuse: 920, Architecture: 610, Engineering: 430, Minimalism: 320, Dev: 260 },
+  { day: 'Oct 24', MaskedMuse: 1110, Architecture: 710, Engineering: 500, Minimalism: 370, Dev: 310 },
+  { day: 'Oct 25', MaskedMuse: 1290, Architecture: 800, Engineering: 560, Minimalism: 410, Dev: 350 },
+  { day: 'Oct 26', MaskedMuse: 1450, Architecture: 890, Engineering: 620, Minimalism: 450, Dev: 380 },
 ];
 
 const TAG_CONFIG = [
-  { key: 'PulseX', label: '#PulseX', color: '#3B82F6', growth: '+245%', volume: '1.45K' },
+  { key: 'MaskedMuse', label: '#MaskedMuse', color: '#3B82F6', growth: '+245%', volume: '1.45K' },
   { key: 'Architecture', label: '#Architecture', color: '#06B6D4', growth: '+187%', volume: '890' },
   { key: 'Engineering', label: '#Engineering', color: '#10B981', growth: '+158%', volume: '620' },
   { key: 'Minimalism', label: '#Minimalism', color: '#F59E0B', growth: '+150%', volume: '450' },
@@ -133,7 +133,7 @@ export const TrendAnalyticsChart: React.FC<TrendAnalyticsChartProps> = ({
         <div className="p-2.5 bg-slate-950/70 border border-slate-800/80 rounded-xl">
           <span className="text-[10px] text-slate-400 block mb-0.5">Top Trending #</span>
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-blue-400 font-mono">#PulseX</span>
+            <span className="text-xs font-bold text-blue-400 font-mono">#MaskedMuse</span>
             <span className="text-[11px] font-mono text-emerald-400 flex items-center">
               <ArrowUpRight className="w-3 h-3" /> +245%
             </span>

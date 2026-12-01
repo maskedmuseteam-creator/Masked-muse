@@ -162,7 +162,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         </div>
         <h3 className="text-base font-bold text-white mb-1">Direct Messages</h3>
         <p className="text-xs text-slate-400 mb-4">
-          Sign in or create an account to start private conversations with creators and developers on PulseX.
+          Sign in or create an account to start private conversations with creators and developers on MaskedMuse.
         </p>
         <button
           onClick={onRequestAuth}
@@ -432,7 +432,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                 />
                 <h4 className="text-sm font-bold text-white">{partnerUser.fullName}</h4>
                 <p className="text-xs text-blue-400 font-mono mb-1">{partnerUser.nickName}</p>
-                <p className="text-xs text-slate-400 max-w-sm mx-auto">{partnerUser.bio || 'PulseX member'}</p>
+                <p className="text-xs text-slate-400 max-w-sm mx-auto">{partnerUser.bio || 'MaskedMuse member'}</p>
               </div>
 
               {/* Message bubbles */}

@@ -12,6 +12,7 @@ import {
   Share2,
   Shield,
   X,
+  AlertTriangle,
 } from 'lucide-react';
 import { User, Post, ScheduledPost, UserSettings } from './types';
 import {
@@ -27,6 +28,7 @@ import {
   getUserSettings,
 } from './services/storage';
 import { subscribeToPosts, subscribeToUsers, subscribeToScheduledPosts, subscribeToNotifications } from './services/firebaseService';
+import { mergePostsWithSecondaryBackup, fetchBackupFromGoogleSheets, getSheetsConfig } from './services/googleSheetsBackup';
 import { Navbar, NavTab } from './components/Navbar';
 import { RightSidebar } from './components/RightSidebar';
 import { PostCreator } from './components/PostCreator';
@@ -142,10 +144,23 @@ export default function App() {
       }
     }
 
+    // Hydrate secondary backup cache from Google Sheets Web App on startup
+    const sheetsConfig = getSheetsConfig();
+    if (sheetsConfig.failoverEnabled && sheetsConfig.webAppUrl) {
+      fetchBackupFromGoogleSheets()
+        .then((res) => {
+          if (res.success) {
+            setPosts(getAllPosts());
+          }
+        })
+        .catch(() => {});
+    }
+
     // Subscribe to real-time posts from Firebase Firestore
     const unsubPosts = subscribeToPosts((cloudPosts) => {
       if (cloudPosts) {
-        setPosts(cloudPosts);
+        const { mergedPosts } = mergePostsWithSecondaryBackup(cloudPosts);
+        setPosts(mergedPosts);
         try {
           localStorage.setItem('pulsex_posts_v2_firebase', JSON.stringify(cloudPosts));
         } catch (e) {
@@ -430,11 +445,11 @@ export default function App() {
 
       {/* Top Mobile / Tablet Header */}
       <header className="md:hidden sticky top-0 z-30 bg-slate-950/90 backdrop-blur-md border-b border-slate-800/80 px-4 py-3 flex items-center justify-between">
-        <div className="flex items-center gap-2 select-none" title="PulseX">
+        <div className="flex items-center gap-2 select-none" title="MaskedMuse">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center text-white font-bold text-sm shadow-md shadow-blue-500/20">
             ⚡
           </div>
-          <span className="font-bold text-base tracking-tight text-white">PulseX</span>
+          <span className="font-bold text-base tracking-tight text-white">MaskedMuse</span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -471,6 +486,36 @@ export default function App() {
           )}
         </div>
       </header>
+
+      {/* Admin Mark-to-Change Warning Banner for logged-in user */}
+      {currentUser?.adminChangeMark?.isMarked && !currentUser.adminChangeMark.resolved && (
+        <div className="bg-amber-950/70 border-b border-amber-500/40 px-4 py-3">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold text-amber-300 flex items-center gap-2 flex-wrap">
+                  <span>Admin Warning: Action Required</span>
+                  {currentUser.adminChangeMark.fieldsToChange.length > 0 && (
+                    <span className="text-[10px] font-mono bg-amber-500/20 border border-amber-500/30 px-2 py-0.5 rounded-full text-amber-200">
+                      Marked to change: {currentUser.adminChangeMark.fieldsToChange.join(', ')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-amber-100/90 mt-0.5 leading-relaxed">
+                  {currentUser.adminChangeMark.warningMessage}
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => handleOpenSettings('accounts')}
+              className="px-3.5 py-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-lg transition-colors shrink-0 self-start sm:self-center"
+            >
+              Update Account Info
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main 3-Column Container */}
       <div className="max-w-7xl w-full mx-auto flex flex-1">

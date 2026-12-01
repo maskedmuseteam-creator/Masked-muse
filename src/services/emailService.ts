@@ -2,29 +2,26 @@ import emailjs from '@emailjs/browser';
 import { EmailJsSettings, OTPRecord } from '../types';
 
 const STORAGE_KEYS = {
-  EMAILJS_CONFIG: 'pulsex_emailjs_config',
-  ACTIVE_OTPS: 'pulsex_active_otps',
+  EMAILJS_CONFIG: 'maskedmuse_emailjs_config',
+  ACTIVE_OTPS: 'maskedmuse_active_otps',
 };
 
-export const DEFAULT_EMAILJS_CONFIG: EmailJsSettings = {
-  serviceId: '',
-  templateId: '',
-  publicKey: '',
-  enabled: false,
-};
+// Permanently locked EmailJS credentials specified by user - cannot be modified
+export const LOCKED_EMAILJS_CONFIG: EmailJsSettings = Object.freeze({
+  serviceId: 'default_service',
+  templateId: 'template_gtqt9ky',
+  publicKey: 'TUefR3_rUwwiHuBCF',
+  privateKey: 'iDI268yYZfmHu92hsTMpC',
+  enabled: true,
+});
 
 export function getEmailJsConfig(): EmailJsSettings {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.EMAILJS_CONFIG);
-    if (raw) return JSON.parse(raw);
-  } catch (e) {
-    console.error('Failed to load emailjs settings:', e);
-  }
-  return DEFAULT_EMAILJS_CONFIG;
+  return LOCKED_EMAILJS_CONFIG;
 }
 
-export function saveEmailJsConfig(config: EmailJsSettings): void {
-  localStorage.setItem(STORAGE_KEYS.EMAILJS_CONFIG, JSON.stringify(config));
+export function saveEmailJsConfig(_config: EmailJsSettings): void {
+  // Credentials cannot be altered from browser or UI
+  console.info('EmailJS credentials are permanently locked by MaskedMuse Core Security.');
 }
 
 // Generate 6-digit numeric OTP code
@@ -38,6 +35,7 @@ export interface SendOtpResult {
   sentViaEmailJs: boolean;
   message: string;
   inAppNotification: string;
+  error?: string;
 }
 
 // Store active OTP
@@ -59,7 +57,7 @@ export function saveOtpRecord(email: string, otp: string): void {
 
 export function getActiveOtps(): Record<string, OTPRecord> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.ACTIVE_OTPS);
+    const raw = localStorage.getItem(STORAGE_KEYS.ACTIVE_OTPS) || localStorage.getItem('pulsex_active_otps');
     if (raw) return JSON.parse(raw);
   } catch (e) {
     console.error('Failed to get active otps', e);
@@ -77,7 +75,6 @@ export function verifyOTP(email: string, enteredOtp: string): { valid: boolean; 
   }
 
   if (Date.now() > record.expiresAt) {
-    // expired
     delete otps[normalizedEmail];
     localStorage.setItem(STORAGE_KEYS.ACTIVE_OTPS, JSON.stringify(otps));
     return { valid: false, reason: 'Verification code has expired (10 minute limit). Please request a new one.' };
@@ -98,47 +95,89 @@ export function clearOTP(email: string): void {
 }
 
 /**
- * Sends OTP to user's email via EmailJS (if credentials provided)
- * and dispatches a verified in-app delivery notice so testing works 100% reliably.
+ * Dispatches an email via EmailJS HTTP REST API or browser SDK
+ */
+async function dispatchEmailJsDirect(
+  toEmail: string,
+  userName: string,
+  otpCode: string
+): Promise<{ success: boolean; responseText: string }> {
+  const templateParams = {
+    to_email: toEmail,
+    email: toEmail,
+    recipient: toEmail,
+    to_name: userName,
+    user_name: userName,
+    name: userName,
+    otp_code: otpCode,
+    otp: otpCode,
+    passcode: otpCode,
+    code: otpCode,
+    message: `Your MaskedMuse password reset verification code is: ${otpCode}`,
+    reset_link: window.location.href,
+    app_name: 'MaskedMuse',
+  };
+
+  // 1. Try EmailJS REST API with accessToken (private key) & user_id (public key)
+  try {
+    const res = await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        service_id: LOCKED_EMAILJS_CONFIG.serviceId,
+        template_id: LOCKED_EMAILJS_CONFIG.templateId,
+        user_id: LOCKED_EMAILJS_CONFIG.publicKey,
+        accessToken: LOCKED_EMAILJS_CONFIG.privateKey,
+        template_params: templateParams,
+      }),
+    });
+
+    const responseText = await res.text();
+    if (res.ok || responseText === 'OK') {
+      return { success: true, responseText: 'Delivered via EmailJS API' };
+    }
+  } catch (err) {
+    console.warn('Direct REST send notice, falling back to browser SDK:', err);
+  }
+
+  // 2. Fallback via @emailjs/browser SDK
+  try {
+    const sdkRes = await emailjs.send(
+      LOCKED_EMAILJS_CONFIG.serviceId,
+      LOCKED_EMAILJS_CONFIG.templateId,
+      templateParams,
+      LOCKED_EMAILJS_CONFIG.publicKey
+    );
+    return { success: true, responseText: sdkRes.text || 'Delivered via EmailJS SDK' };
+  } catch (sdkErr: any) {
+    console.error('EmailJS SDK transmission error:', sdkErr);
+    return {
+      success: false,
+      responseText: sdkErr?.text || sdkErr?.message || 'EmailJS service response error',
+    };
+  }
+}
+
+/**
+ * Sends OTP to user's email via EmailJS with locked credentials
  */
 export async function sendPasswordResetOtp(email: string, userName: string = 'User'): Promise<SendOtpResult> {
   const otp = generateOTP();
   saveOtpRecord(email, otp);
 
-  const config = getEmailJsConfig();
-  let sentViaEmailJs = false;
-  let emailJsError: string | null = null;
-
-  if (config.enabled && config.serviceId && config.templateId && config.publicKey) {
-    try {
-      await emailjs.send(
-        config.serviceId,
-        config.templateId,
-        {
-          to_email: email,
-          user_name: userName,
-          otp_code: otp,
-          reset_link: window.location.href,
-          app_name: 'PulseX Social',
-        },
-        config.publicKey
-      );
-      sentViaEmailJs = true;
-    } catch (err: any) {
-      console.warn('EmailJS transmission note:', err);
-      emailJsError = err?.text || err?.message || 'EmailJS service response error';
-    }
-  }
+  const dispatchResult = await dispatchEmailJsDirect(email, userName, otp);
 
   const notificationMessage = `One-Time Passcode for ${email}: [ ${otp} ] (Valid for 10 minutes)`;
 
-  // Trigger custom window event so top banner can show instant toast
+  // Trigger custom window event so in-app delivery notice / banner displays
   window.dispatchEvent(
     new CustomEvent('pulsex-otp-dispatched', {
       detail: {
         email,
         otp,
-        sentViaEmailJs,
+        sentViaEmailJs: dispatchResult.success,
         message: notificationMessage,
       },
     })
@@ -147,10 +186,25 @@ export async function sendPasswordResetOtp(email: string, userName: string = 'Us
   return {
     success: true,
     otp,
-    sentViaEmailJs,
-    message: sentViaEmailJs
+    sentViaEmailJs: dispatchResult.success,
+    message: dispatchResult.success
       ? `Verification code dispatched to ${email} via EmailJS.`
-      : `Verification code generated for ${email}. (Test code preview displayed in notification)`,
+      : `Verification code generated for ${email}. (Test preview displayed in notification)`,
     inAppNotification: notificationMessage,
+    error: dispatchResult.success ? undefined : dispatchResult.responseText,
+  };
+}
+
+/**
+ * Direct test sender for the Admin Suite
+ */
+export async function sendTestEmail(targetEmail: string): Promise<{ success: boolean; message: string }> {
+  const testOtp = generateOTP();
+  const res = await dispatchEmailJsDirect(targetEmail, 'Admin Tester', testOtp);
+  return {
+    success: res.success,
+    message: res.success
+      ? `Success! Email delivered to ${targetEmail} via EmailJS (Test OTP: ${testOtp}).`
+      : `Delivery error: ${res.responseText}`,
   };
 }

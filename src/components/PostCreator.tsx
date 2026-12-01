@@ -182,7 +182,7 @@ export const PostCreator: React.FC<PostCreatorProps> = ({
             <div>
               <p className="text-xs font-semibold text-white">Have something to say?</p>
               <p className="text-[11px] text-slate-400">
-                You need a verified PulseX account to post, schedule drafts, or interact.
+                You need a verified MaskedMuse account to post, schedule drafts, or interact.
               </p>
             </div>
           </div>
@@ -473,10 +473,10 @@ export const PostCreator: React.FC<PostCreatorProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleInsertTag('#PulseX')}
+                    onClick={() => handleInsertTag('#MaskedMuse')}
                     className="hidden sm:inline-block px-2 py-1 text-[11px] font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition-colors"
                   >
-                    #PulseX
+                    #MaskedMuse
                   </button>
                 </div>
 

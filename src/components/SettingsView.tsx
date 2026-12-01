@@ -226,7 +226,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       onUserUpdated(result.user);
     }
     setLogs(getUserActivationLogs(currentUser.id));
-    showToast('Profile updated successfully! Changes are live across PulseX.');
+    showToast('Profile updated successfully! Changes are live across MaskedMuse.');
   };
 
   // 2. Change Password
@@ -309,7 +309,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const allComments = getAllComments().filter((c) => c.authorHandle === currentUser.nickName);
     const archiveData = {
       archiveGeneratedAt: new Date().toISOString(),
-      platform: 'PulseX Decentral Network',
+      platform: 'MaskedMuse Decentral Network',
       user: {
         id: currentUser.id,
         fullName: currentUser.fullName,
@@ -969,7 +969,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <div className="space-y-2">
                 {[
-                  { id: 'public', label: 'Public (Recommended)', desc: 'Anyone on or off PulseX can see your posts.' },
+                  { id: 'public', label: 'Public (Recommended)', desc: 'Anyone on or off MaskedMuse can see your posts.' },
                   { id: 'followers', label: 'Followers Only', desc: 'Only users who follow your profile can see your timeline.' },
                   { id: 'private', label: 'Private Restricted', desc: 'Hidden from public feed search and discovery.' },
                 ].map((opt) => (
@@ -1018,7 +1018,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <label className="flex items-center justify-between p-3.5 bg-slate-950 border border-slate-800 rounded-xl cursor-pointer">
                   <div>
                     <div className="text-xs font-bold text-white">Let search engines index your profile</div>
-                    <div className="text-[11px] text-slate-400">Allows Google and Bing to include your PulseX profile.</div>
+                    <div className="text-[11px] text-slate-400">Allows Google and Bing to include your MaskedMuse profile.</div>
                   </div>
                   <input
                     type="checkbox"

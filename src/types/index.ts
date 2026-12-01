@@ -20,6 +20,16 @@ export interface GuidelineWarning {
   issuedBy?: string;
 }
 
+export interface AdminChangeMark {
+  isMarked: boolean;
+  fieldsToChange: string[];
+  warningMessage: string;
+  markedAt: string;
+  markedBy: string;
+  resolved?: boolean;
+  resolvedAt?: string;
+}
+
 export interface User {
   id: string;
   fullName: string;
@@ -38,6 +48,7 @@ export interface User {
   followersCount: number;
   banStatus: BanInfo;
   guidelineWarnings?: GuidelineWarning[];
+  adminChangeMark?: AdminChangeMark;
 }
 
 export interface UserSettings {
@@ -130,6 +141,7 @@ export interface Post {
   originalPostId?: string;
   quotedPost?: QuotedPostPreview;
   repostedBy?: RepostedByInfo;
+  isRestoredFromSecondary?: boolean;
 }
 
 export interface Comment {
@@ -148,7 +160,18 @@ export interface EmailJsSettings {
   serviceId: string;
   templateId: string;
   publicKey: string;
+  privateKey?: string;
   enabled: boolean;
+}
+
+export interface GoogleSheetsBackupConfig {
+  webAppUrl: string;
+  autoSyncEnabled: boolean;
+  failoverEnabled: boolean;
+  lastBackupTime?: string;
+  lastRestoreTime?: string;
+  syncedPostsCount?: number;
+  syncedUsersCount?: number;
 }
 
 export interface OTPRecord {
