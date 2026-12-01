@@ -1287,10 +1287,6 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                 <span>Messages in thread</span>
                 <span className="text-white font-medium tabular-nums">{messages.length}</span>
               </div>
-              <div className="flex items-center justify-between text-slate-400">
-                <span>Cloud sync</span>
-                <span className="text-emerald-400 font-medium">Firebase + Sheets</span>
-              </div>
             </div>
 
             {sharedMediaMessages.length > 0 && (
