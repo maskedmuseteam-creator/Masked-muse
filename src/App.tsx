@@ -46,6 +46,7 @@ import {
   subscribeToConversations,
   subscribeToAllMessagesForUser,
 } from './services/firebaseService';
+import { testFirebaseConnection } from './firebase/config';
 import { mergePostsWithSecondaryBackup, fetchBackupFromGoogleSheets, getSheetsConfig } from './services/googleSheetsBackup';
 import { Navbar, NavTab } from './components/Navbar';
 import { RightSidebar } from './components/RightSidebar';
@@ -144,6 +145,7 @@ export default function App() {
 
   useEffect(() => {
     reloadData();
+    testFirebaseConnection().catch(() => {});
 
     // Check if query parameter specifies post or admin
     const urlParams = new URLSearchParams(window.location.search);
@@ -645,10 +647,11 @@ export default function App() {
 
         {/* Column 2: Center Community Timeline, Notifications, Messages, Full Profile, or Settings */}
         {activeNav === 'messages' ? (
-          <main className="flex-1 min-w-0 px-3 sm:px-4 py-4 pb-24 md:pb-6">
+          <main className="flex-1 min-w-0 px-2 sm:px-4 py-2 sm:py-4 pb-20 md:pb-4">
             <MessagesView
               currentUser={currentUser}
               initialTargetUserId={targetChatUserId}
+              onClearTargetUser={() => setTargetChatUserId(null)}
               onRequestAuth={() => handleOpenAuth('login')}
               onBannedAttempt={handleBannedAttempt}
               onOpenProfile={(handle) => handleOpenFullProfile(handle)}
@@ -883,21 +886,23 @@ export default function App() {
         </main>
       )}
 
-      {/* Column 3: Right Sidebar with Search, Trends & Follow recommendations */}
-      <RightSidebar
-        searchQuery={searchQuery}
-        onSearchChange={setSearchQuery}
-        selectedTag={selectedTag}
-        onTagSelect={setSelectedTag}
-        currentUser={currentUser}
-        onOpenAdmin={handleEnterAdmin}
-        onOpenProfile={setViewProfileHandle}
-        onRequestAuth={() => handleOpenAuth('signup')}
-        onStartMessageWithUser={(userId) => {
-          setTargetChatUserId(userId);
-          setActiveNav('messages');
-        }}
-      />
+      {/* Column 3: Right Sidebar with Search, Trends & Follow recommendations (hidden in full-page Messages mode) */}
+      {activeNav !== 'messages' && (
+        <RightSidebar
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          selectedTag={selectedTag}
+          onTagSelect={setSelectedTag}
+          currentUser={currentUser}
+          onOpenAdmin={handleEnterAdmin}
+          onOpenProfile={setViewProfileHandle}
+          onRequestAuth={() => handleOpenAuth('signup')}
+          onStartMessageWithUser={(userId) => {
+            setTargetChatUserId(userId);
+            setActiveNav('messages');
+          }}
+        />
+      )}
     </div>
 
     {/* Auth Modal (Sign Up with @ handle & Hard Password, Login, and EmailJS OTP Forgot Password) */}
