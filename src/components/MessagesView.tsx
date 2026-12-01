@@ -25,6 +25,9 @@ import {
   saveAllMessages,
   getConversationsForUser,
   getOrCreateConversation,
+  getCanonicalConversationId,
+  consolidateConversations,
+  getMessagesBetweenUsers,
   getMessages,
   sendMessage,
   markMessagesAsRead,
@@ -32,7 +35,7 @@ import {
   inspectBanStatus,
 } from '../services/storage';
 import {
-  subscribeToMessages,
+  subscribeToAllMessagesForUser,
   subscribeToConversations,
   subscribeToUsers,
 } from '../services/firebaseService';
@@ -108,8 +111,13 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 }) => {
   const [allUsers, setAllUsers] = useState<User[]>(() => getAllUsers());
   const [conversations, setConversations] = useState<Conversation[]>([]);
-  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [activePartnerId, setActivePartnerId] = useState<string | null>(null);
   const [messages, setMessages] = useState<DirectMessage[]>([]);
+
+  const activeConversationId =
+    currentUser && activePartnerId
+      ? getCanonicalConversationId(currentUser.id, activePartnerId)
+      : null;
 
   // Composer state
   const [messageInput, setMessageInput] = useState('');
@@ -131,6 +139,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const prevMessageCountRef = useRef<number>(0);
 
   const dedupeById = <T extends { id: string }>(items: T[]): T[] => {
     const seen = new Set<string>();
@@ -150,20 +159,33 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         const map = new Map<string, User>();
         localUsers.forEach((u) => map.set(u.id, u));
         cloudUsers.forEach((u) => map.set(u.id, u));
-        setAllUsers(Array.from(map.values()));
+        const combined = Array.from(map.values());
+        const hasRealTeamUser = combined.some(
+          (u) =>
+            u.id !== 'usr_masked_muse_dev_team' &&
+            (u.nickName?.toLowerCase() === '@maskedmuseteam' ||
+              u.email?.toLowerCase() === 'maskedmuseteam@gmail.com')
+        );
+        const filtered = hasRealTeamUser
+          ? combined.filter(
+              (u) => u.id !== 'usr_masked_muse_dev_team' || u.id === currentUser?.id
+            )
+          : combined;
+        setAllUsers(dedupeById(filtered));
       }
     });
     return () => unsubUsers();
-  }, []);
+  }, [currentUser?.id]);
 
-  // Reset transient per-chat panels when switching threads
+  // Reset transient per-chat panels when switching partner threads
   useEffect(() => {
     setConfirmDelete(false);
     setSendError(null);
     setShowEmojiPicker(false);
     setShowInChatSearch(false);
     setInChatSearchQuery('');
-  }, [activeConversationId]);
+    prevMessageCountRef.current = 0;
+  }, [activePartnerId]);
 
   // Initial conversation hydration + one-time handling of initialTargetUserId
   useEffect(() => {
@@ -171,71 +193,56 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     const userConvs = dedupeById(getConversationsForUser(currentUser.id));
 
     if (initialTargetUserId && initialTargetUserId !== currentUser.id) {
-      const conv = getOrCreateConversation(currentUser.id, initialTargetUserId);
+      getOrCreateConversation(currentUser.id, initialTargetUserId);
       const refreshed = dedupeById(getConversationsForUser(currentUser.id));
       setConversations(refreshed);
-      setActiveConversationId(conv.id);
+      setActivePartnerId(initialTargetUserId);
       setIsNewChatOpen(false);
       onClearTargetUser?.();
     } else {
       setConversations(userConvs);
-      if (userConvs.length > 0 && !activeConversationId) {
-        setActiveConversationId(userConvs[0].id);
+      if (userConvs.length > 0 && !activePartnerId) {
+        const firstPartner = userConvs[0].participants.find((id) => id !== currentUser.id);
+        if (firstPartner) {
+          setActivePartnerId(firstPartner);
+        }
       }
     }
   }, [currentUser?.id, initialTargetUserId]);
 
-  // Load messages for active thread and mark incoming messages read
+  // Load all messages for active partner pair and mark incoming messages read
   useEffect(() => {
-    if (activeConversationId && currentUser) {
-      const msgs = dedupeById(getMessages(activeConversationId));
+    if (activePartnerId && currentUser) {
+      const convId = getCanonicalConversationId(currentUser.id, activePartnerId);
+      const msgs = dedupeById(getMessagesBetweenUsers(currentUser.id, activePartnerId));
       setMessages(msgs);
+      prevMessageCountRef.current = msgs.length;
       const hasUnread = msgs.some((m) => m.receiverId === currentUser.id && !m.read);
       if (hasUnread) {
-        markMessagesAsRead(activeConversationId, currentUser.id);
+        markMessagesAsRead(convId, currentUser.id, activePartnerId);
       }
       setTimeout(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
       }, 40);
     } else {
       setMessages([]);
+      prevMessageCountRef.current = 0;
     }
-  }, [activeConversationId, currentUser?.id]);
+  }, [activePartnerId, currentUser?.id]);
 
-  // Firestore live subscription for conversations (merges cloud & local, saves to localStorage)
+  // Firestore live subscription for conversations (consolidates by participant pair)
   useEffect(() => {
     if (!currentUser) return;
     const unsub = subscribeToConversations(currentUser.id, (cloudConvs) => {
       if (!cloudConvs) return;
       const existingAll = getAllConversations();
-      const convMap = new Map<string, Conversation>();
-      existingAll.forEach((c) => convMap.set(c.id, c));
+      const consolidated = consolidateConversations(
+        [...existingAll, ...cloudConvs],
+        getAllMessages()
+      );
+      saveAllConversations(consolidated);
 
-      cloudConvs.forEach((cloudC) => {
-        const localC = convMap.get(cloudC.id);
-        if (!localC) {
-          convMap.set(cloudC.id, cloudC);
-        } else {
-          const localTime = new Date(localC.updatedAt || 0).getTime();
-          const cloudTime = new Date(cloudC.updatedAt || 0).getTime();
-          if (cloudTime > localTime || (!localC.lastMessage && cloudC.lastMessage)) {
-            convMap.set(cloudC.id, cloudC);
-          } else if (
-            cloudC.lastMessage &&
-            localC.lastMessage &&
-            cloudC.lastMessage.id === localC.lastMessage.id &&
-            cloudC.lastMessage.read &&
-            !localC.lastMessage.read
-          ) {
-            convMap.set(cloudC.id, { ...localC, lastMessage: cloudC.lastMessage });
-          }
-        }
-      });
-
-      const mergedAll = Array.from(convMap.values());
-      saveAllConversations(mergedAll);
-
-      const userConvs = mergedAll
+      const userConvs = consolidated
         .filter((c) => c.participants && c.participants.includes(currentUser.id))
         .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
@@ -244,10 +251,10 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     return () => unsub();
   }, [currentUser?.id]);
 
-  // Firestore live subscription for active thread messages
+  // Firestore live subscription for ALL messages involving currentUser (keeps same chat box synced live)
   useEffect(() => {
-    if (!activeConversationId || !currentUser) return;
-    const unsub = subscribeToMessages(activeConversationId, (cloudMsgs) => {
+    if (!currentUser) return;
+    const unsub = subscribeToAllMessagesForUser(currentUser.id, (cloudMsgs) => {
       if (!cloudMsgs) return;
       const allLocal = getAllMessages();
       const msgMap = new Map<string, DirectMessage>();
@@ -269,42 +276,71 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
       const mergedAll = Array.from(msgMap.values());
       saveAllMessages(mergedAll);
 
-      const threadMsgs = mergedAll
-        .filter((m) => m.conversationId === activeConversationId)
-        .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+      // Consolidate conversations so sidebar preview stays fresh and single-row per friend
+      const consolidatedConvs = consolidateConversations(getAllConversations(), mergedAll);
+      saveAllConversations(consolidatedConvs);
+      setConversations(
+        dedupeById(
+          consolidatedConvs.filter((c) => c.participants && c.participants.includes(currentUser.id))
+        )
+      );
 
-      setMessages(dedupeById(threadMsgs));
+      if (activePartnerId) {
+        const convId = getCanonicalConversationId(currentUser.id, activePartnerId);
+        const pairMsgs = dedupeById(
+          mergedAll
+            .filter(
+              (m) =>
+                (m.senderId === currentUser.id && m.receiverId === activePartnerId) ||
+                (m.senderId === activePartnerId && m.receiverId === currentUser.id) ||
+                m.conversationId === convId
+            )
+            .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+        );
 
-      const hasUnread = threadMsgs.some((m) => m.receiverId === currentUser.id && !m.read);
-      if (hasUnread) {
-        markMessagesAsRead(activeConversationId, currentUser.id);
+        setMessages(pairMsgs);
+
+        const hasUnread = pairMsgs.some((m) => m.receiverId === currentUser.id && !m.read);
+        if (hasUnread) {
+          markMessagesAsRead(convId, currentUser.id, activePartnerId);
+        }
+
+        if (pairMsgs.length > prevMessageCountRef.current) {
+          prevMessageCountRef.current = pairMsgs.length;
+          setTimeout(() => {
+            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+          }, 40);
+        }
       }
-
-      setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }, 40);
     });
     return () => unsub();
-  }, [activeConversationId, currentUser?.id]);
+  }, [activePartnerId, currentUser?.id]);
 
-  // Listen to message updates from App.tsx global listeners or local actions
+  // Listen to message updates from App.tsx global listeners, Google Sheets restore, or local sends
   useEffect(() => {
     const handler = () => {
       if (!currentUser) return;
       setConversations(dedupeById(getConversationsForUser(currentUser.id)));
-      if (activeConversationId) {
-        const threadMsgs = dedupeById(getMessages(activeConversationId));
+      if (activePartnerId) {
+        const convId = getCanonicalConversationId(currentUser.id, activePartnerId);
+        const threadMsgs = dedupeById(getMessagesBetweenUsers(currentUser.id, activePartnerId));
         setMessages(threadMsgs);
         const hasUnread = threadMsgs.some((m) => m.receiverId === currentUser.id && !m.read);
         if (hasUnread) {
-          markMessagesAsRead(activeConversationId, currentUser.id);
+          markMessagesAsRead(convId, currentUser.id, activePartnerId);
+        }
+        if (threadMsgs.length > prevMessageCountRef.current) {
+          prevMessageCountRef.current = threadMsgs.length;
+          setTimeout(() => {
+            messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+          }, 40);
         }
       }
     };
 
     window.addEventListener('pulsex-message-updated', handler);
     return () => window.removeEventListener('pulsex-message-updated', handler);
-  }, [activeConversationId, currentUser?.id]);
+  }, [activePartnerId, currentUser?.id]);
 
   if (!currentUser) {
     return (
@@ -328,15 +364,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   }
 
   // Resolve active partner strictly inside this page
-  const activeConv = conversations.find((c) => c.id === activeConversationId);
-  const partnerId =
-    activeConv?.participants.find((id) => id !== currentUser.id) ||
-    (activeConversationId?.startsWith('conv_')
-      ? activeConversationId
-          .replace(/^conv_/, '')
-          .split('__')
-          .find((id) => id !== currentUser.id)
-      : undefined);
+  const partnerId = activePartnerId || undefined;
 
   const matchedPartner = allUsers.find((u) => u.id === partnerId);
   const partnerUser: User | undefined =
@@ -450,9 +478,9 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
   const handleSelectContact = (user: User) => {
     if (user.id === currentUser.id) return;
-    const conv = getOrCreateConversation(currentUser.id, user.id);
+    getOrCreateConversation(currentUser.id, user.id);
     setConversations(dedupeById(getConversationsForUser(currentUser.id)));
-    setActiveConversationId(conv.id);
+    setActivePartnerId(user.id);
     setIsNewChatOpen(false);
     setNewChatSearchQuery('');
     setTimeout(() => composerRef.current?.focus(), 60);
@@ -460,10 +488,10 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
   const handleDeleteActiveConv = () => {
     if (!activeConversationId) return;
-    deleteConversation(activeConversationId);
+    deleteConversation(activeConversationId, currentUser.id, activePartnerId || undefined);
     setConfirmDelete(false);
     setShowDetailsDrawer(false);
-    setActiveConversationId(null);
+    setActivePartnerId(null);
     setConversations(dedupeById(getConversationsForUser(currentUser.id)));
   };
 
@@ -649,8 +677,10 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                       : null);
                   if (!otherUser) return null;
 
-                  const isSelected = conv.id === activeConversationId;
-                  const threadMsgs = getMessages(conv.id);
+                  const isSelected = otherUserId === activePartnerId;
+                  const threadMsgs = otherUserId
+                    ? getMessagesBetweenUsers(currentUser.id, otherUserId)
+                    : getMessages(conv.id);
                   const unreadInThread = threadMsgs.filter(
                     (m) => m.receiverId === currentUser.id && !m.read
                   ).length;
@@ -673,7 +703,9 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                     <button
                       key={conv.id}
                       type="button"
-                      onClick={() => setActiveConversationId(conv.id)}
+                      onClick={() => {
+                        if (otherUserId) setActivePartnerId(otherUserId);
+                      }}
                       className={`w-full px-3 py-3 flex items-center gap-3 rounded-2xl text-left transition-colors ${
                         isSelected
                           ? 'bg-[#004a77]/45 text-white'
@@ -752,7 +784,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
               <div className="flex items-center gap-2.5 min-w-0">
                 <button
                   type="button"
-                  onClick={() => setActiveConversationId(null)}
+                  onClick={() => setActivePartnerId(null)}
                   className="md:hidden p-2 text-slate-300 hover:text-white hover:bg-slate-800/70 rounded-full transition-colors shrink-0"
                   aria-label="Back to messages list"
                 >

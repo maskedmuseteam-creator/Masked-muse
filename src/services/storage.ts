@@ -113,7 +113,27 @@ export function getAllUsers(): User[] {
       localStorage.setItem(STORAGE_KEYS.USERS, JSON.stringify(users));
     }
     const { mergedUsers } = mergeUsersWithSecondaryBackup(users);
-    return mergedUsers;
+    const currentId = localStorage.getItem(STORAGE_KEYS.CURRENT_USER_ID);
+    const hasRealTeamUser = mergedUsers.some(
+      (u) =>
+        u.id !== MASKED_MUSE_TEAM_USER.id &&
+        (u.nickName?.toLowerCase() === '@maskedmuseteam' ||
+          u.email?.toLowerCase() === 'maskedmuseteam@gmail.com')
+    );
+
+    const seenIds = new Set<string>();
+    return mergedUsers.filter((u) => {
+      if (!u || !u.id || seenIds.has(u.id)) return false;
+      if (
+        hasRealTeamUser &&
+        u.id === MASKED_MUSE_TEAM_USER.id &&
+        currentId !== MASKED_MUSE_TEAM_USER.id
+      ) {
+        return false;
+      }
+      seenIds.add(u.id);
+      return true;
+    });
   } catch (e) {
     const { mergedUsers } = mergeUsersWithSecondaryBackup(INITIAL_USERS);
     return mergedUsers;
@@ -1109,32 +1129,105 @@ export function addComment(
 }
 
 // ----------------- DIRECT MESSAGING -----------------
-export function getAllConversations(): Conversation[] {
-  initStorage();
-  try {
-    const raw = localStorage.getItem(STORAGE_KEYS.CONVERSATIONS);
-    const primary: Conversation[] = raw ? JSON.parse(raw) : INITIAL_CONVERSATIONS;
-    const { mergedConversations } = mergeConversationsWithSecondaryBackup(primary);
-    const seen = new Set<string>();
-    return mergedConversations.filter((c) => {
-      if (!c || !c.id || seen.has(c.id)) return false;
-      seen.add(c.id);
-      return true;
-    });
-  } catch (e) {
-    const { mergedConversations } = mergeConversationsWithSecondaryBackup(INITIAL_CONVERSATIONS);
-    return mergedConversations;
-  }
+export function getCanonicalConversationId(user1Id: string, user2Id: string): string {
+  const sortedIds = [user1Id, user2Id].sort();
+  return `conv_${sortedIds.join('__')}`;
 }
 
-export function saveAllConversations(conversations: Conversation[]): void {
-  const seen = new Set<string>();
-  const deduped = conversations.filter((c) => {
-    if (!c || !c.id || seen.has(c.id)) return false;
-    seen.add(c.id);
-    return true;
+export function getConversationPairFromId(conversationId: string): [string, string] | null {
+  if (!conversationId || !conversationId.startsWith('conv_') || !conversationId.includes('__')) {
+    return null;
+  }
+  const parts = conversationId.slice(5).split('__');
+  if (parts.length === 2 && parts[0] && parts[1]) {
+    return [parts[0], parts[1]];
+  }
+  return null;
+}
+
+export function consolidateConversations(
+  conversations: Conversation[],
+  messages: DirectMessage[] = []
+): Conversation[] {
+  const groupMap = new Map<string, Conversation>();
+
+  const upsertPairConv = (
+    key: string,
+    canonicalId: string,
+    participants: string[],
+    candidateLastMsg?: DirectMessage,
+    candidateUpdatedAt?: string
+  ) => {
+    const existing = groupMap.get(key);
+    if (!existing) {
+      groupMap.set(key, {
+        id: canonicalId,
+        participants,
+        ...(candidateLastMsg ? { lastMessage: candidateLastMsg } : {}),
+        updatedAt: candidateUpdatedAt || candidateLastMsg?.createdAt || new Date(0).toISOString(),
+      });
+      return;
+    }
+
+    const existingMsgTime = existing.lastMessage
+      ? new Date(existing.lastMessage.createdAt || 0).getTime()
+      : 0;
+    const candidateMsgTime = candidateLastMsg
+      ? new Date(candidateLastMsg.createdAt || 0).getTime()
+      : 0;
+
+    let chosenLastMsg = existing.lastMessage;
+    if (candidateLastMsg) {
+      if (!existing.lastMessage || candidateMsgTime > existingMsgTime) {
+        chosenLastMsg = candidateLastMsg;
+      } else if (
+        existing.lastMessage.id === candidateLastMsg.id &&
+        (existing.lastMessage.read || candidateLastMsg.read)
+      ) {
+        chosenLastMsg = {
+          ...existing.lastMessage,
+          read: true,
+          readAt: candidateLastMsg.readAt || existing.lastMessage.readAt,
+        };
+      }
+    }
+
+    const bestTime = Math.max(
+      new Date(existing.updatedAt || 0).getTime(),
+      new Date(candidateUpdatedAt || 0).getTime(),
+      chosenLastMsg ? new Date(chosenLastMsg.createdAt || 0).getTime() : 0
+    );
+
+    groupMap.set(key, {
+      id: canonicalId,
+      participants,
+      ...(chosenLastMsg ? { lastMessage: chosenLastMsg } : {}),
+      updatedAt: bestTime > 0 ? new Date(bestTime).toISOString() : existing.updatedAt,
+    });
+  };
+
+  conversations.forEach((c) => {
+    if (!c || !c.id) return;
+    if (c.participants && c.participants.length === 2) {
+      const sorted = [...c.participants].sort();
+      const key = sorted.join('__');
+      upsertPairConv(key, `conv_${key}`, sorted, c.lastMessage, c.updatedAt);
+    } else {
+      upsertPairConv(c.id, c.id, c.participants || [], c.lastMessage, c.updatedAt);
+    }
   });
-  localStorage.setItem(STORAGE_KEYS.CONVERSATIONS, JSON.stringify(deduped));
+
+  // Ensure every pair with messages is consolidated into its single canonical conversation
+  messages.forEach((m) => {
+    if (!m || !m.senderId || !m.receiverId) return;
+    const sorted = [m.senderId, m.receiverId].sort();
+    const key = sorted.join('__');
+    upsertPairConv(key, `conv_${key}`, sorted, m, m.createdAt);
+  });
+
+  return Array.from(groupMap.values()).sort(
+    (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+  );
 }
 
 export function getAllMessages(): DirectMessage[] {
@@ -1165,6 +1258,25 @@ export function saveAllMessages(messages: DirectMessage[]): void {
   localStorage.setItem(STORAGE_KEYS.MESSAGES, JSON.stringify(deduped));
 }
 
+export function getAllConversations(): Conversation[] {
+  initStorage();
+  const allMessages = getAllMessages();
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.CONVERSATIONS);
+    const primary: Conversation[] = raw ? JSON.parse(raw) : INITIAL_CONVERSATIONS;
+    const { mergedConversations } = mergeConversationsWithSecondaryBackup(primary);
+    return consolidateConversations(mergedConversations, allMessages);
+  } catch (e) {
+    const { mergedConversations } = mergeConversationsWithSecondaryBackup(INITIAL_CONVERSATIONS);
+    return consolidateConversations(mergedConversations, allMessages);
+  }
+}
+
+export function saveAllConversations(conversations: Conversation[]): void {
+  const consolidated = consolidateConversations(conversations, getAllMessages());
+  localStorage.setItem(STORAGE_KEYS.CONVERSATIONS, JSON.stringify(consolidated));
+}
+
 export function getConversationsForUser(userId: string): Conversation[] {
   const all = getAllConversations();
   return all
@@ -1175,21 +1287,36 @@ export function getConversationsForUser(userId: string): Conversation[] {
 export function getOrCreateConversation(user1Id: string, user2Id: string): Conversation {
   const conversations = getAllConversations();
   const sortedIds = [user1Id, user2Id].sort();
-  const deterministicId = `conv_${sortedIds.join('__')}`;
+  const canonicalId = getCanonicalConversationId(user1Id, user2Id);
 
   const existing = conversations.find(
     (c) =>
-      c.id === deterministicId ||
+      c.id === canonicalId ||
       (c.participants &&
         c.participants.includes(user1Id) &&
         c.participants.includes(user2Id) &&
         c.participants.length === 2)
   );
 
-  if (existing) return existing;
+  if (existing) {
+    if (existing.id !== canonicalId) {
+      const normalized: Conversation = {
+        ...existing,
+        id: canonicalId,
+        participants: sortedIds,
+      };
+      saveAllConversations([normalized, ...conversations]);
+      saveConversationToFirestore(normalized).catch((err) =>
+        console.warn('Firestore normalize conv:', err)
+      );
+      syncSingleConversationToSecondaryBackup(normalized).catch(() => {});
+      return normalized;
+    }
+    return existing;
+  }
 
   const newConv: Conversation = {
-    id: deterministicId,
+    id: canonicalId,
     participants: sortedIds,
     updatedAt: new Date().toISOString(),
   };
@@ -1201,7 +1328,38 @@ export function getOrCreateConversation(user1Id: string, user2Id: string): Conve
   return newConv;
 }
 
+export function getMessagesBetweenUsers(user1Id: string, user2Id: string): DirectMessage[] {
+  const canonicalId = getCanonicalConversationId(user1Id, user2Id);
+  const messages = getAllMessages();
+  return messages
+    .filter(
+      (m) =>
+        (m.senderId === user1Id && m.receiverId === user2Id) ||
+        (m.senderId === user2Id && m.receiverId === user1Id) ||
+        m.conversationId === canonicalId
+    )
+    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+}
+
 export function getMessages(conversationId: string): DirectMessage[] {
+  const pairFromId = getConversationPairFromId(conversationId);
+  if (pairFromId) {
+    return getMessagesBetweenUsers(pairFromId[0], pairFromId[1]);
+  }
+
+  const rawConvs = (() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.CONVERSATIONS);
+      return raw ? (JSON.parse(raw) as Conversation[]) : [];
+    } catch {
+      return [];
+    }
+  })();
+  const matchedConv = rawConvs.find((c) => c.id === conversationId);
+  if (matchedConv && matchedConv.participants && matchedConv.participants.length === 2) {
+    return getMessagesBetweenUsers(matchedConv.participants[0], matchedConv.participants[1]);
+  }
+
   const messages = getAllMessages();
   return messages
     .filter((m) => m.conversationId === conversationId)
@@ -1226,12 +1384,13 @@ export function sendMessage(
     return { success: false, error: 'Message cannot be empty.' };
   }
 
+  const canonicalId = getCanonicalConversationId(sender.id, receiverId);
   const conv = getOrCreateConversation(sender.id, receiverId);
   const now = new Date().toISOString();
 
   const newMsg: DirectMessage = {
     id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    conversationId: conv.id,
+    conversationId: canonicalId,
     senderId: sender.id,
     receiverId,
     content: content.trim(),
@@ -1245,13 +1404,15 @@ export function sendMessage(
   saveAllMessages(allMessages);
   saveMessageToFirestore(newMsg).catch((err) => console.warn('Firestore sendMessage:', err));
 
-  // Update conversation last message & timestamp
+  // Update canonical conversation last message & timestamp
   const allConversations = getAllConversations();
-  const convIndex = allConversations.findIndex((c) => c.id === conv.id);
+  const convIndex = allConversations.findIndex((c) => c.id === canonicalId);
   let updatedConv: Conversation;
   if (convIndex !== -1) {
     allConversations[convIndex] = {
       ...allConversations[convIndex],
+      id: canonicalId,
+      participants: [sender.id, receiverId].sort(),
       lastMessage: newMsg,
       updatedAt: now,
     };
@@ -1259,6 +1420,8 @@ export function sendMessage(
   } else {
     updatedConv = {
       ...conv,
+      id: canonicalId,
+      participants: [sender.id, receiverId].sort(),
       lastMessage: newMsg,
       updatedAt: now,
     };
@@ -1272,20 +1435,34 @@ export function sendMessage(
 
   window.dispatchEvent(
     new CustomEvent('pulsex-message-updated', {
-      detail: { conversationId: conv.id, message: newMsg },
+      detail: { conversationId: canonicalId, partnerId: receiverId, message: newMsg },
     })
   );
 
   return { success: true, message: newMsg };
 }
 
-export function markMessagesAsRead(conversationId: string, currentUserId: string): void {
+export function markMessagesAsRead(
+  conversationId: string,
+  currentUserId: string,
+  partnerId?: string
+): void {
+  const pair = getConversationPairFromId(conversationId);
+  const resolvedPartnerId = partnerId || pair?.find((id) => id !== currentUserId);
+  const canonicalId = resolvedPartnerId
+    ? getCanonicalConversationId(currentUserId, resolvedPartnerId)
+    : conversationId;
+
   const allMessages = getAllMessages();
   let changed = false;
   const now = new Date().toISOString();
 
   allMessages.forEach((m) => {
-    if (m.conversationId === conversationId && m.receiverId === currentUserId && !m.read) {
+    const matchesThread =
+      m.conversationId === conversationId ||
+      m.conversationId === canonicalId ||
+      Boolean(resolvedPartnerId && m.senderId === resolvedPartnerId);
+    if (matchesThread && m.receiverId === currentUserId && !m.read) {
       m.read = true;
       m.readAt = now;
       changed = true;
@@ -1297,7 +1474,9 @@ export function markMessagesAsRead(conversationId: string, currentUserId: string
 
     // Also update conversation's lastMessage read status
     const conversations = getAllConversations();
-    const convIndex = conversations.findIndex((c) => c.id === conversationId);
+    const convIndex = conversations.findIndex(
+      (c) => c.id === canonicalId || c.id === conversationId
+    );
     if (convIndex !== -1 && conversations[convIndex].lastMessage) {
       if (conversations[convIndex].lastMessage?.receiverId === currentUserId) {
         conversations[convIndex].lastMessage!.read = true;
@@ -1308,9 +1487,11 @@ export function markMessagesAsRead(conversationId: string, currentUserId: string
       }
     }
 
-    markMessagesAsReadInFirestore(conversationId, currentUserId).catch(() => {});
+    markMessagesAsReadInFirestore(canonicalId, currentUserId, resolvedPartnerId).catch(() => {});
     window.dispatchEvent(
-      new CustomEvent('pulsex-message-updated', { detail: { conversationId } })
+      new CustomEvent('pulsex-message-updated', {
+        detail: { conversationId: canonicalId, partnerId: resolvedPartnerId },
+      })
     );
   }
 }
@@ -1320,15 +1501,62 @@ export function getUnreadMessagesCount(userId: string): number {
   return allMessages.filter((m) => m.receiverId === userId && !m.read).length;
 }
 
-export function deleteConversation(conversationId: string): void {
-  const allConversations = getAllConversations();
-  saveAllConversations(allConversations.filter((c) => c.id !== conversationId));
-  deleteConversationFromFirestore(conversationId).catch(() => {});
+export function deleteConversation(
+  conversationId: string,
+  currentUserId?: string,
+  partnerId?: string
+): void {
+  const pairFromId = getConversationPairFromId(conversationId);
+  const u1 = currentUserId || pairFromId?.[0];
+  const u2 = partnerId || pairFromId?.[1];
+  const canonicalId = u1 && u2 ? getCanonicalConversationId(u1, u2) : conversationId;
+
+  const rawConvs = (() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.CONVERSATIONS);
+      return raw ? (JSON.parse(raw) as Conversation[]) : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  const idsToDelete = new Set<string>([conversationId, canonicalId]);
+  if (u1 && u2) {
+    rawConvs.forEach((c) => {
+      if (
+        c.participants &&
+        c.participants.length === 2 &&
+        c.participants.includes(u1) &&
+        c.participants.includes(u2)
+      ) {
+        idsToDelete.add(c.id);
+      }
+    });
+  }
+
+  const remainingConvs = rawConvs.filter((c) => !idsToDelete.has(c.id));
+  localStorage.setItem(STORAGE_KEYS.CONVERSATIONS, JSON.stringify(remainingConvs));
+  idsToDelete.forEach((id) => {
+    deleteConversationFromFirestore(id).catch(() => {});
+  });
 
   const allMessages = getAllMessages();
-  saveAllMessages(allMessages.filter((m) => m.conversationId !== conversationId));
+  const remainingMsgs = allMessages.filter((m) => {
+    if (idsToDelete.has(m.conversationId)) return false;
+    if (
+      u1 &&
+      u2 &&
+      ((m.senderId === u1 && m.receiverId === u2) || (m.senderId === u2 && m.receiverId === u1))
+    ) {
+      return false;
+    }
+    return true;
+  });
+  saveAllMessages(remainingMsgs);
 
-  window.dispatchEvent(new CustomEvent('pulsex-message-updated', { detail: { conversationId } }));
+  window.dispatchEvent(
+    new CustomEvent('pulsex-message-updated', { detail: { conversationId: canonicalId } })
+  );
 }
 
 // ----------------- ADMIN CONTROLS -----------------

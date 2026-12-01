@@ -27,6 +27,7 @@ import {
   getAllPosts,
   getAllConversations,
   saveAllConversations,
+  consolidateConversations,
   getAllMessages,
   saveAllMessages,
   getCurrentUser,
@@ -175,6 +176,7 @@ export default function App() {
             if (u) {
               setUnreadCount(getUnreadMessagesCount(u.id));
             }
+            window.dispatchEvent(new CustomEvent('pulsex-message-updated'));
           }
         })
         .catch(() => {});
@@ -381,31 +383,11 @@ export default function App() {
     const unsubConvs = subscribeToConversations(uid, (cloudConvs) => {
       if (!cloudConvs) return;
       const existing = getAllConversations();
-      const map = new Map<string, Conversation>();
-      existing.forEach((c) => map.set(c.id, c));
-
-      cloudConvs.forEach((cloudC) => {
-        const localC = map.get(cloudC.id);
-        if (!localC) {
-          map.set(cloudC.id, cloudC);
-        } else {
-          const localTime = new Date(localC.updatedAt || 0).getTime();
-          const cloudTime = new Date(cloudC.updatedAt || 0).getTime();
-          if (cloudTime > localTime || (!localC.lastMessage && cloudC.lastMessage)) {
-            map.set(cloudC.id, cloudC);
-          } else if (
-            cloudC.lastMessage &&
-            localC.lastMessage &&
-            cloudC.lastMessage.id === localC.lastMessage.id &&
-            cloudC.lastMessage.read &&
-            !localC.lastMessage.read
-          ) {
-            map.set(cloudC.id, { ...localC, lastMessage: cloudC.lastMessage });
-          }
-        }
-      });
-
-      saveAllConversations(Array.from(map.values()));
+      const consolidated = consolidateConversations(
+        [...existing, ...cloudConvs],
+        getAllMessages()
+      );
+      saveAllConversations(consolidated);
       window.dispatchEvent(new CustomEvent('pulsex-message-updated'));
     });
 
@@ -430,6 +412,7 @@ export default function App() {
 
       const merged = Array.from(map.values());
       saveAllMessages(merged);
+      saveAllConversations(consolidateConversations(getAllConversations(), merged));
       setUnreadCount(merged.filter((m) => m.receiverId === uid && !m.read).length);
       window.dispatchEvent(new CustomEvent('pulsex-message-updated'));
     });

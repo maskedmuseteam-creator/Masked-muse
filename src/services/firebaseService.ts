@@ -250,14 +250,37 @@ export async function saveMessageToFirestore(message: DirectMessage): Promise<vo
   }
 }
 
-export function subscribeToMessages(conversationId: string, onUpdate: (messages: DirectMessage[]) => void) {
+export function subscribeToMessages(
+  conversationId: string,
+  onUpdate: (messages: DirectMessage[]) => void,
+  pair?: { user1Id: string; user2Id: string }
+) {
   const path = 'messages';
+  let u1 = pair?.user1Id;
+  let u2 = pair?.user2Id;
+  if ((!u1 || !u2) && conversationId.startsWith('conv_') && conversationId.includes('__')) {
+    const parts = conversationId.slice(5).split('__');
+    if (parts.length === 2) {
+      u1 = parts[0];
+      u2 = parts[1];
+    }
+  }
+
   return onSnapshot(
     collection(db, path),
     (snap) => {
       const list = snap.docs
         .map((d) => d.data() as DirectMessage)
-        .filter((m) => m.conversationId === conversationId)
+        .filter(
+          (m) =>
+            m.conversationId === conversationId ||
+            Boolean(
+              u1 &&
+                u2 &&
+                ((m.senderId === u1 && m.receiverId === u2) ||
+                  (m.senderId === u2 && m.receiverId === u1))
+            )
+        )
         .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
       onUpdate(list);
     },
@@ -295,26 +318,45 @@ export function subscribeToAllMessagesForUser(
   );
 }
 
-export async function markMessagesAsReadInFirestore(conversationId: string, userId: string): Promise<void> {
+export async function markMessagesAsReadInFirestore(
+  conversationId: string,
+  userId: string,
+  partnerId?: string
+): Promise<void> {
   const path = 'messages';
+  let otherId = partnerId;
+  if (!otherId && conversationId.startsWith('conv_') && conversationId.includes('__')) {
+    const parts = conversationId.slice(5).split('__');
+    otherId = parts.find((p) => p !== userId);
+  }
+
   try {
     const snap = await getDocs(collection(db, path));
     const toUpdate = snap.docs
       .map((d) => d.data() as DirectMessage)
-      .filter((m) => m.conversationId === conversationId && m.receiverId === userId && !m.read);
+      .filter(
+        (m) =>
+          (m.conversationId === conversationId || (otherId && m.senderId === otherId)) &&
+          m.receiverId === userId &&
+          !m.read
+      );
 
     const now = new Date().toISOString();
     for (const msg of toUpdate) {
       await updateDoc(doc(db, 'messages', msg.id), { read: true, readAt: now });
     }
 
-    // Also update conversation's lastMessage read status if applicable
-    const convRef = doc(db, 'conversations', conversationId);
-    const convSnap = await getDoc(convRef);
-    if (convSnap.exists()) {
-      const convData = convSnap.data() as Conversation;
-      if (convData.lastMessage && convData.lastMessage.receiverId === userId && !convData.lastMessage.read) {
-        await updateDoc(convRef, {
+    // Also update any matching conversation doc's lastMessage read status
+    const convSnapAll = await getDocs(collection(db, 'conversations'));
+    for (const convDoc of convSnapAll.docs) {
+      const convData = convDoc.data() as Conversation;
+      const isMatch =
+        convDoc.id === conversationId ||
+        (otherId &&
+          convData.participants?.includes(userId) &&
+          convData.participants?.includes(otherId));
+      if (isMatch && convData.lastMessage && convData.lastMessage.receiverId === userId && !convData.lastMessage.read) {
+        await updateDoc(doc(db, 'conversations', convDoc.id), {
           'lastMessage.read': true,
           'lastMessage.readAt': now,
         });
